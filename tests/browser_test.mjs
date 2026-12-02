@@ -60,6 +60,15 @@ const browser = await browserType.launch({
 });
 console.log(`ब्राउज़र: ${browserName} ${browser.version()}`);
 const shot = name => path.join(outDir, `${browserName}_${name}.png`);
+/** screenshot लेते समय Playwright खुद एक <style> डालता है; WebKit में CSP उसे रोककर console में लिखता है।
+ *  सिर्फ screenshot के दौरान आए वही मैसेज हटाएं, बाकी हर CSP violation टेस्ट को फेल करेगा। */
+async function snap(pg, name, opts = {}) {
+  const before = jsErrors.length;
+  await pg.screenshot({ path: shot(name), ...opts });
+  await pg.waitForTimeout(100);
+  const added = jsErrors.splice(before);
+  added.filter(x => !x.includes('Refused to apply a stylesheet')).forEach(x => jsErrors.push(x));
+}
 const jsErrors = [];
 function watch(page, tag) {
   page.on('pageerror', e => jsErrors.push(`[${tag}] ${page.url()} pageerror: ${e.message}`));
@@ -118,7 +127,7 @@ try {
   const recentDates = await page.locator('.card', { hasText: 'हाल के पार्सल' }).locator('tbody tr td:first-child').allInnerTexts();
   const iso = recentDates.map(d => d.split('-').reverse().join('-'));
   ok(iso.length > 1 && iso.every((d, i) => i === 0 || iso[i - 1] >= d), 'हाल के पार्सल बुकिंग तारीख से (नए पहले)', recentDates.join(','));
-  await page.screenshot({ caret: 'initial', path: shot('admin_dashboard'), fullPage: true });
+  await snap(page, 'admin_dashboard', { fullPage: true });
   const pages = ['admin/customers.php', 'admin/customer_form.php', 'admin/parcels.php', 'admin/parcel_form.php', 'admin/import.php', 'admin/payments.php',
     'admin/ledger.php', 'admin/api_keys.php', 'admin/settings.php', 'admin/audit.php', 'change_password.php'];
   for (const p of pages) {
@@ -265,7 +274,7 @@ try {
   const rep = await page.locator('#importReport').innerText();
   ok(/1\s*नए पार्सल/.test(rep) && /1\s*एरर/.test(rep), 'रिपोर्ट: 1 नया, 1 एरर', rep);
   ok(rep.includes('Seller GSTIN') && rep.includes('AWB में space'), 'न पहचाना कॉलम और एरर का कारण दिखा');
-  await page.screenshot({ caret: 'initial', path: shot('admin_import_report'), fullPage: true });
+  await snap(page, 'admin_import_report', { fullPage: true });
   await page.goto(base + '/admin/parcels.php?q=' + uniq + 'I1');
   await page.waitForFunction(() => !document.querySelector('#parcelRows').textContent.includes('लोड हो रहा'));
   await Promise.all([page.waitForNavigation(), page.click('#parcelRows a.btn')]);
@@ -285,7 +294,7 @@ try {
   await Promise.all([page.waitForNavigation(), page.click('#ledgerFilters button[type=submit]')]);
   const cats = await page.locator('.ledger-table tbody tr:not(.opening) .badge').allInnerTexts();
   ok(cats.length > 0 && cats.every(c => c === 'COD डिलीवर'), 'लेजर कैटेगरी फिल्टर');
-  await page.screenshot({ caret: 'initial', path: shot('admin_ledger'), fullPage: true });
+  await snap(page, 'admin_ledger', { fullPage: true });
   await ctx.close();
 
   // ==================================================================
@@ -315,16 +324,16 @@ try {
   ok(theadHidden && tdBefore && tdBefore !== 'none', 'मोबाइल पर टेबल कार्ड में (thead छिपा, लेबल ::before से)', tdBefore);
   const overflow = await m.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   ok(overflow <= 2, 'मोबाइल पर horizontal scroll नहीं', 'overflow=' + overflow);
-  await m.screenshot({ caret: 'initial', path: shot('mobile_dashboard'), fullPage: true });
+  await snap(m, 'mobile_dashboard', { fullPage: true });
   await m.goto(base + '/admin/parcels.php');
   await m.waitForFunction(() => !document.querySelector('#parcelRows').textContent.includes('लोड हो रहा'));
   const ov2 = await m.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   ok(ov2 <= 2, 'मोबाइल पार्सल लिस्ट कार्ड में, horizontal scroll नहीं', 'overflow=' + ov2);
-  await m.screenshot({ caret: 'initial', path: shot('mobile_parcels'), fullPage: false });
+  await snap(m, 'mobile_parcels', { fullPage: false });
   await m.goto(base + '/admin/parcel_form.php');
   await m.fill('#actual_weight', '1.2kg');
   ok((await m.locator('#weightCalc').innerText()).includes('Actual Weight लगा'), 'मोबाइल पर भी लाइव वेट कैलकुलेशन');
-  await m.screenshot({ caret: 'initial', path: shot('mobile_parcel_form'), fullPage: true });
+  await snap(m, 'mobile_parcel_form', { fullPage: true });
   await mctx.close();
 
   // ==================================================================
@@ -343,7 +352,7 @@ try {
     const ov = await t.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     ok(ov <= 2, `टैबलेट: ${p} में horizontal scroll नहीं`, 'overflow=' + ov);
   }
-  await t.screenshot({ caret: 'initial', path: shot('tablet_parcel_form'), fullPage: true });
+  await snap(t, 'tablet_parcel_form', { fullPage: true });
   await tctx.close();
 
   // ==================================================================
@@ -373,7 +382,7 @@ try {
   await c.goto(base + '/customer/index.php');
   await Promise.all([c.waitForNavigation(), c.click('.user-menu button[type=submit]')]);
   ok(c.url().includes('login.php') && (await c.locator('.alert-success').innerText()).includes('लॉगआउट'), 'लॉगआउट (POST + CSRF)');
-  await c.screenshot({ caret: 'initial', path: shot('customer_logout') });
+  await snap(c, 'customer_logout', {  });
   await cctx.close();
 
   // ==================================================================
@@ -395,7 +404,7 @@ try {
           alerts: [...document.querySelectorAll('.alert')].map(a => a.textContent.trim().slice(0, 200)),
         }));
         console.log('      पेज की हालत:', JSON.stringify(info, null, 1));
-        await pg.screenshot({ caret: 'initial', path: shot('failure'), fullPage: true });
+        await snap(pg, 'failure', { fullPage: true });
       } catch (x) { /* ignore */ }
     }
   }
