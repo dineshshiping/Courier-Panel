@@ -62,8 +62,13 @@ console.log(`ब्राउज़र: ${browserName} ${browser.version()}`);
 const shot = name => path.join(outDir, `${browserName}_${name}.png`);
 const jsErrors = [];
 function watch(page, tag) {
-  page.on('pageerror', e => jsErrors.push(`[${tag}] pageerror: ${e.message}`));
-  page.on('console', m => { if (m.type() === 'error') { jsErrors.push(`[${tag}] console: ${m.text()}`); } });
+  page.on('pageerror', e => jsErrors.push(`[${tag}] ${page.url()} pageerror: ${e.message}`));
+  page.on('console', m => {
+    if (m.type() === 'error') {
+      const loc = m.location();
+      jsErrors.push(`[${tag}] ${page.url()} console: ${m.text()} @ ${loc.url || '-'}:${loc.lineNumber ?? ''}`);
+    }
+  });
   page.on('dialog', d => d.accept());
 }
 const uniq = 'BRW' + Date.now().toString(36).toUpperCase();
@@ -374,7 +379,9 @@ try {
   // ==================================================================
   section('11. JavaScript / CSP errors');
   // ==================================================================
-  ok(jsErrors.length === 0, 'किसी पेज पर कोई JS error या CSP violation नहीं', jsErrors.join('\n'));
+  const uniqErr = [...new Set(jsErrors)];
+  ok(jsErrors.length === 0, 'किसी पेज पर कोई JS error या CSP violation नहीं', uniqErr.slice(0, 15).join('\n'));
+  if (uniqErr.length) { console.log('      सभी errors:\n' + uniqErr.map(x => '        ' + x).join('\n')); }
 } catch (e) {
   ok(false, 'टेस्ट बीच में रुका: ' + e.message, e.stack);
   // जांच के लिए: खुले पेज का URL, HTML validation में अटकी फील्ड, screenshot
