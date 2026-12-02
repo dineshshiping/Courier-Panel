@@ -208,7 +208,8 @@ jobs:
           extensions: pdo_mysql, mbstring, curl, xml, simplexml, dom, ${{ matrix.extensions || 'zip' }}
           coverage: none
       - name: Extensions
-        run: php -r 'echo "ZipArchive: ", class_exists("ZipArchive") ? "हां" : "नहीं", "\n";'
+        run: |
+          php -r 'echo "ZipArchive: ", class_exists("ZipArchive") ? "हां" : "नहीं", "\n";'
       - name: Database तैयार
         run: |
           for i in $(seq 1 60); do mysql -h127.0.0.1 -uroot -proot -e 'SELECT 1' && break; sleep 2; done
