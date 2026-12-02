@@ -1,0 +1,6 @@
+/config/config.php
+*.log
+.DS_Store
+Thumbs.db
+/node_modules/
+/tests/output/
