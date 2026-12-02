@@ -7,10 +7,10 @@ Options -Indexes
 
 DirectoryIndex index.php
 
-# ---------- संवेदनशील फोल्डर ब्लॉक ----------
+# ---------- संवेदनशील फोल्डर ब्लॉक (tmp/ = temp फाइलें, docs/ = दस्तावेज़) ----------
 <IfModule mod_rewrite.c>
     RewriteEngine On
-    RewriteRule ^(config|includes|tests|migrations)(/|$) - [F,L,NC]
+    RewriteRule ^(config|includes|tests|migrations|tmp|docs)(/|$) - [F,L,NC]
     RewriteRule (^|/)\.(?!well-known/) - [F,L]
 </IfModule>
 

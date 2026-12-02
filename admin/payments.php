@@ -48,7 +48,7 @@ if ($dir !== '') {
 }
 if ($q !== '') {
     $like = like_escape($q);
-    $or = ['s.reference_no LIKE ?', 's.remarks LIKE ?', 's.mode LIKE ?', 'u.customer_code LIKE ?', 'u.name LIKE ?', 'u.company_name LIKE ?'];
+    $or = ["s.reference_no LIKE ? ESCAPE '!'", "s.remarks LIKE ? ESCAPE '!'", "s.mode LIKE ? ESCAPE '!'", "u.customer_code LIKE ? ESCAPE '!'", "u.name LIKE ? ESCAPE '!'", "u.company_name LIKE ? ESCAPE '!'"];
     array_push($params, $like, $like, $like, $like, $like, $like);
     $amt = str_replace([',', '₹', ' '], '', $q);
     if (preg_match('/^\d+(\.\d{1,2})?$/', $amt)) {

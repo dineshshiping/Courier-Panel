@@ -28,6 +28,14 @@ if (!is_file($__cfgFile)) {
 $GLOBALS['CP_CONFIG'] = require $__cfgFile;
 unset($__cfgFile);
 
+/** ini_set, अगर होस्ट ने disable_functions में बंद न किया हो */
+function safe_ini_set(string $key, string $value): void
+{
+    if (function_exists('ini_set')) {
+        @ini_set($key, $value);
+    }
+}
+
 /** config('db.host') जैसी dotted key से वैल्यू */
 function config(string $key, $default = null)
 {
@@ -46,10 +54,10 @@ mb_internal_encoding('UTF-8');
 
 // ---------- Error handling ----------
 error_reporting(E_ALL);
-ini_set('display_errors', (config('app.debug') && !CP_API) ? '1' : '0');
-ini_set('log_errors', '1');
+safe_ini_set('display_errors', (config('app.debug') && !CP_API) ? '1' : '0');
+safe_ini_set('log_errors', '1');
 if ($lf = (string) config('app.log_file', '')) {
-    ini_set('error_log', $lf);
+    safe_ini_set('error_log', $lf);
 }
 
 set_error_handler(static function (int $no, string $str, string $file, int $line): bool {

@@ -49,7 +49,7 @@ if ($f['to'] !== '') {
 }
 if ($f['q'] !== '') {
     $like = like_escape($f['q']);
-    $w[] = '(a.entity_ref LIKE ? OR a.actor_name LIKE ? OR a.ip LIKE ? OR a.note LIKE ? OR k.name LIKE ?)';
+    $w[] = "(a.entity_ref LIKE ? ESCAPE '!' OR a.actor_name LIKE ? ESCAPE '!' OR a.ip LIKE ? ESCAPE '!' OR a.note LIKE ? ESCAPE '!' OR k.name LIKE ? ESCAPE '!')";
     array_push($params, $like, $like, $like, $like, $like);
 }
 $where = implode(' AND ', $w);

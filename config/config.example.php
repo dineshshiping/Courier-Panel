@@ -53,7 +53,8 @@ return [
 
         // Reverse proxy जिन पर भरोसा है (IP या CIDR)। इनसे आई request में X-Forwarded-For पढ़ा जाता है।
         // जैसे: ['127.0.0.1', '10.0.0.0/8']
-        'trusted_proxies' => [],
+        // Environment Variable APP_TRUSTED_PROXIES में कॉमा से अलग भी दे सकते हैं: "127.0.0.1,10.0.0.0/8"
+        'trusted_proxies' => array_values(array_filter(array_map('trim', explode(',', (string) $env('APP_TRUSTED_PROXIES', ''))))),
 
         // Cloudflare के पीछे साइट हो तो true रखें: Cloudflare IP से आई request में CF-Connecting-IP लिया जाएगा।
         'trust_cloudflare' => true,

@@ -24,30 +24,41 @@ function e($v): string
 function base_path(): string
 {
     static $bp = null;
-    if ($bp !== null) {
-        return $bp;
+    if ($bp === null) {
+        $bp = detect_base_path($_SERVER, APP_ROOT, (string) config('app.base_url', ''));
     }
-    $cfg = (string) config('app.base_url', '');
-    if ($cfg !== '') {
-        $p = (string) (parse_url($cfg, PHP_URL_PATH) ?? '');
-        return $bp = rtrim($p, '/');
+    return $bp;
+}
+
+/** base path का हिसाब (अलग function ताकि टेस्ट हो सके) */
+function detect_base_path(array $server, string $appRoot, string $cfgBaseUrl = ''): string
+{
+    if ($cfgBaseUrl !== '') {
+        $p = (string) (parse_url($cfgBaseUrl, PHP_URL_PATH) ?? '');
+        return rtrim($p, '/');
     }
     $detected = '';
-    $root = str_replace('\\', '/', (string) realpath(APP_ROOT));
-    $scriptFile = isset($_SERVER['SCRIPT_FILENAME']) ? (string) realpath((string) $_SERVER['SCRIPT_FILENAME']) : '';
+    $root = str_replace('\\', '/', (string) (@realpath($appRoot) ?: $appRoot));
+    $scriptFile = isset($server['SCRIPT_FILENAME']) ? (string) (@realpath((string) $server['SCRIPT_FILENAME']) ?: $server['SCRIPT_FILENAME']) : '';
     $scriptFile = str_replace('\\', '/', $scriptFile);
-    $scriptName = str_replace('\\', '/', (string) ($_SERVER['SCRIPT_NAME'] ?? ''));
+    $scriptName = str_replace('\\', '/', (string) ($server['SCRIPT_NAME'] ?? ''));
     $found = false;
-    if ($scriptFile !== '' && $root !== '' && strpos($scriptFile, $root . '/') === 0) {
+    // Windows (XAMPP) पर path में अक्षरों का case मायने नहीं रखता
+    $ci = preg_match('#^[A-Za-z]:/#', $root) === 1;
+    $startsWith = static fn(string $h, string $n): bool => $ci ? stripos($h, $n) === 0 : strpos($h, $n) === 0;
+    $endsWith = static fn(string $h, string $n): bool => strlen($h) >= strlen($n)
+        && ($ci ? strcasecmp(substr($h, -strlen($n)), $n) === 0 : substr($h, -strlen($n)) === $n);
+    if ($scriptFile !== '' && $root !== '' && $startsWith($scriptFile, $root . '/')) {
         $rel = substr($scriptFile, strlen($root)); // जैसे /admin/parcels.php
-        if ($rel !== '' && strlen($scriptName) >= strlen($rel) && substr($scriptName, -strlen($rel)) === $rel) {
+        if ($rel !== '' && $endsWith($scriptName, $rel)) {
             $detected = substr($scriptName, 0, -strlen($rel));
             $found = true;
         }
     }
     if (!$found) {
-        $doc = isset($_SERVER['DOCUMENT_ROOT']) ? str_replace('\\', '/', (string) realpath((string) $_SERVER['DOCUMENT_ROOT'])) : '';
-        if ($doc !== '' && strpos($root, $doc) === 0) {
+        $doc = isset($server['DOCUMENT_ROOT']) ? str_replace('\\', '/', (string) (@realpath((string) $server['DOCUMENT_ROOT']) ?: $server['DOCUMENT_ROOT'])) : '';
+        $doc = rtrim($doc, '/');
+        if ($doc !== '' && ($root === $doc || $startsWith($root, $doc . '/'))) {
             $detected = substr($root, strlen($doc));
         }
     }
@@ -55,7 +66,7 @@ function base_path(): string
     if ($detected !== '') {
         $detected = implode('/', array_map('rawurlencode', explode('/', $detected)));
     }
-    return $bp = $detected;
+    return $detected;
 }
 
 /** ऐप के अंदर का URL */
@@ -345,20 +356,28 @@ function is_https(): bool
 function client_ip(): string
 {
     static $ip = null;
-    if ($ip !== null) {
-        return $ip;
+    if ($ip === null) {
+        $ip = resolve_client_ip(
+            $_SERVER,
+            (array) config('security.trusted_proxies', []),
+            config('security.trust_cloudflare') ? (array) config('security.cloudflare_ips', []) : []
+        );
     }
-    $remote = (string) ($_SERVER['REMOTE_ADDR'] ?? '0.0.0.0');
-    $cfList = config('security.trust_cloudflare') ? (array) config('security.cloudflare_ips', []) : [];
-    $trusted = (array) config('security.trusted_proxies', []);
-    $cfHeader = trim((string) ($_SERVER['HTTP_CF_CONNECTING_IP'] ?? ''));
+    return $ip;
+}
+
+/** client IP का हिसाब (अलग function ताकि टेस्ट हो सके) */
+function resolve_client_ip(array $server, array $trusted, array $cfList): string
+{
+    $remote = (string) ($server['REMOTE_ADDR'] ?? '0.0.0.0');
+    $cfHeader = trim((string) ($server['HTTP_CF_CONNECTING_IP'] ?? ''));
     $cfValid = $cfHeader !== '' && filter_var($cfHeader, FILTER_VALIDATE_IP) !== false;
 
     if ($cfList && $cfValid && ip_in_list($remote, $cfList)) {
-        return $ip = $cfHeader;
+        return $cfHeader;
     }
     if ($trusted && ip_in_list($remote, $trusted)) {
-        $xff = (string) ($_SERVER['HTTP_X_FORWARDED_FOR'] ?? '');
+        $xff = (string) ($server['HTTP_X_FORWARDED_FOR'] ?? '');
         if ($xff !== '') {
             $hops = array_reverse(array_map('trim', explode(',', $xff)));
             foreach ($hops as $hop) {
@@ -369,17 +388,17 @@ function client_ip(): string
                     continue;
                 }
                 if ($cfList && $cfValid && ip_in_list($hop, $cfList)) {
-                    return $ip = $cfHeader;
+                    return $cfHeader;
                 }
-                return $ip = $hop;
+                return $hop;
             }
         }
-        $real = trim((string) ($_SERVER['HTTP_X_REAL_IP'] ?? ''));
+        $real = trim((string) ($server['HTTP_X_REAL_IP'] ?? ''));
         if ($real !== '' && filter_var($real, FILTER_VALIDATE_IP) !== false) {
-            return $ip = $real;
+            return $real;
         }
     }
-    return $ip = (filter_var($remote, FILTER_VALIDATE_IP) !== false ? $remote : '0.0.0.0');
+    return filter_var($remote, FILTER_VALIDATE_IP) !== false ? $remote : '0.0.0.0';
 }
 
 function send_security_headers(): void
@@ -397,7 +416,9 @@ function send_security_headers(): void
     if (config('app.force_https') && is_https()) {
         header('Strict-Transport-Security: max-age=31536000');
     }
-    header_remove('X-Powered-By');
+    if (function_exists('header_remove')) {
+        header_remove('X-Powered-By');
+    }
 }
 
 // ======================================================================
@@ -515,4 +536,22 @@ function options_html(array $options, string $selected, bool $assoc = false): st
         $h .= '<option value="' . e($val) . '"' . ($val === $selected ? ' selected' : '') . '>' . e($v) . '</option>';
     }
     return $h;
+}
+
+/**
+ * Temp फाइलों का फोल्डर। open_basedir वाले होस्ट पर /tmp की अनुमति न हो तो upload_tmp_dir, फिर ऐप का tmp/ फोल्डर।
+ */
+function app_temp_dir(): string
+{
+    static $dir = null;
+    if ($dir !== null) {
+        return $dir;
+    }
+    $candidates = [sys_get_temp_dir(), (string) ini_get('upload_tmp_dir'), APP_ROOT . '/tmp'];
+    foreach ($candidates as $c) {
+        if ($c !== '' && @is_dir($c) && @is_writable($c)) {
+            return $dir = rtrim($c, '/\\');
+        }
+    }
+    return $dir = APP_ROOT . '/tmp';
 }

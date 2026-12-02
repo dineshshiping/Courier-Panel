@@ -40,7 +40,9 @@ const IMPORT_TEMPLATE_COLUMNS = [
  */
 function import_run(string $path, string $type, string $originalName, array $opts = []): array
 {
-    @set_time_limit(600);
+    if (function_exists('set_time_limit')) {
+        @set_time_limit(600);
+    }
     $maxRows = (int) config('import.max_rows', 5000);
     $maxXml = (int) config('import.max_xml_mb', 30) * 1048576;
     $sheet = spreadsheet_read($path, $type, $maxRows, $maxXml);

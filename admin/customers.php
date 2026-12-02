@@ -16,12 +16,12 @@ if ($q !== '') {
     $like = like_escape($q);
     $or = [];
     foreach (['customer_code', 'name', 'company_name', 'username', 'email', 'phone'] as $col) {
-        $or[] = "t.{$col} LIKE ?";
+        $or[] = "t.{$col} LIKE ? ESCAPE '!'";
         $params[] = $like;
     }
     $digits = search_digits($q);
     if (strlen($digits) >= 4 && $digits !== $q) {
-        $or[] = 't.phone LIKE ?';
+        $or[] = "t.phone LIKE ? ESCAPE '!'";
         $params[] = like_escape($digits);
     }
     $where[] = '(' . implode(' OR ', $or) . ')';

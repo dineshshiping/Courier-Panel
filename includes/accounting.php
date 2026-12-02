@@ -256,9 +256,13 @@ function parcel_filters(array $src, array $user): array
     return $f;
 }
 
+/**
+ * LIKE pattern: %, _ और ! को ! से escape (SQL में हमेशा LIKE ? ESCAPE '!' के साथ)।
+ * backslash की जगह ! इसलिए कि NO_BACKSLASH_ESCAPES वाले MySQL में भी एक जैसा चले।
+ */
 function like_escape(string $s): string
 {
-    return '%' . addcslashes($s, '\\%_') . '%';
+    return '%' . strtr($s, ['!' => '!!', '%' => '!%', '_' => '!_']) . '%';
 }
 
 /** मोबाइल सर्च के लिए: "+91 98765-43210" -> "9876543210" */
@@ -304,17 +308,17 @@ function parcel_where(array $f, array $user): array
         $like = like_escape($q);
         $or = [];
         foreach (['p.awb', 'p.order_id', 'p.receiver_name', 'p.receiver_city', 'p.receiver_pincode', 'p.courier', 'p.remarks', 'p.receiver_mobile'] as $col) {
-            $or[] = "{$col} LIKE ?";
+            $or[] = "{$col} LIKE ? ESCAPE '!'";
             $params[] = $like;
         }
         $digits = search_digits($q);
         if (strlen($digits) >= 4 && $digits !== $q) {
-            $or[] = 'p.receiver_mobile LIKE ?';
+            $or[] = "p.receiver_mobile LIKE ? ESCAPE '!'";
             $params[] = like_escape($digits);
         }
         if ($user['role'] === 'admin') {
             foreach (['u.customer_code', 'u.name', 'u.company_name'] as $col) {
-                $or[] = "{$col} LIKE ?";
+                $or[] = "{$col} LIKE ? ESCAPE '!'";
                 $params[] = $like;
             }
         }

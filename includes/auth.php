@@ -13,11 +13,11 @@ function start_secure_session(): void
         return;
     }
     $idle = (int) config('app.idle_timeout', 7200);
-    ini_set('session.use_strict_mode', '1');
-    ini_set('session.use_only_cookies', '1');
-    ini_set('session.use_trans_sid', '0');
-    ini_set('session.cookie_httponly', '1');
-    ini_set('session.gc_maxlifetime', (string) max($idle + 600, 7800));
+    safe_ini_set('session.use_strict_mode', '1');
+    safe_ini_set('session.use_only_cookies', '1');
+    safe_ini_set('session.use_trans_sid', '0');
+    safe_ini_set('session.cookie_httponly', '1');
+    safe_ini_set('session.gc_maxlifetime', (string) max($idle + 600, 7800));
     session_name((string) config('app.session_name', 'CPSESSID'));
     session_set_cookie_params([
         'lifetime' => 0,

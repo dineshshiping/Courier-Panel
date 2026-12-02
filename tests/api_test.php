@@ -39,6 +39,7 @@ require dirname(__DIR__) . '/includes/bootstrap.php';
 require APP_ROOT . '/includes/accounting.php';
 require APP_ROOT . '/includes/parcel_service.php';
 require APP_ROOT . '/includes/settlement_service.php';
+require __DIR__ . '/http_client.php';
 
 $ENDPOINT = $base . '/api/sync_parcel.php';
 $SFX = strtoupper(bin2hex(random_bytes(3)));
@@ -85,6 +86,7 @@ function curl_opts(string $url, array $o): array
         $headers[] = 'Content-Type: ' . $o['ctype'];
     }
     $headers[] = 'Expect:';
+    $headers = array_merge(test_extra_headers(), $headers);
     $method = $o['method'] ?? 'POST';
     $opts = [
         CURLOPT_URL => $url . (isset($o['query']) ? '?' . $o['query'] : ''),
@@ -165,43 +167,24 @@ function num_eq($a, $b, float $eps = 0.001): bool
     return abs((float) $a - (float) $b) < $eps;
 }
 
-/** वेब सेशन (कस्टमर लॉगिन) */
+/** वेब सेशन (कस्टमर लॉगिन) — tests/http_client.php */
 final class Web
 {
-    public string $jar;
+    private TestHttp $h;
 
-    public function __construct(public string $base)
+    public function __construct(string $base)
     {
-        $this->jar = tempnam(sys_get_temp_dir(), 'cpt');
+        $this->h = new TestHttp($base);
     }
 
     public function req(string $method, string $path, ?array $data = null): array
     {
-        $ch = curl_init($this->base . '/' . ltrim($path, '/'));
-        curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_HEADER => true, CURLOPT_COOKIEJAR => $this->jar,
-            CURLOPT_COOKIEFILE => $this->jar, CURLOPT_FOLLOWLOCATION => true, CURLOPT_TIMEOUT => 60,
-            CURLOPT_HTTPHEADER => ['Expect:']]);
-        if ($method === 'POST') {
-            curl_setopt($ch, CURLOPT_POST, true);
-            curl_setopt($ch, CURLOPT_POSTFIELDS, http_build_query($data ?? []));
-        }
-        $raw = curl_exec($ch);
-        $r = parse_resp($ch, $raw);
-        $r['url'] = (string) curl_getinfo($ch, CURLINFO_EFFECTIVE_URL);
-        curl_close($ch);
-        return $r;
+        return $this->h->req($method, $path, $data);
     }
 
     public function login(string $user, string $pass): array
     {
-        $r = $this->req('GET', 'login.php');
-        preg_match('/name="_csrf" value="([0-9a-f]+)"/', $r['body'], $m);
-        return $this->req('POST', 'login.php', ['_csrf' => $m[1] ?? '', 'login' => $user, 'password' => $pass]);
-    }
-
-    public function __destruct()
-    {
-        @unlink($this->jar);
+        return $this->h->login($user, $pass);
     }
 }
 
@@ -239,8 +222,8 @@ register_shutdown_function('cleanup');
 // ======================================================================
 
 echo "Courier Panel API टेस्ट — {$ENDPOINT}\nटेस्ट prefix: {$PFX}\n";
-$probe = @file_get_contents($base . '/login.php');
-if ($probe === false) {
+$probe = (new TestHttp($base))->get('login.php');
+if ($probe['code'] !== 200) {
     fwrite(STDERR, "base-url पर पहुंच नहीं हुई: {$base}\n");
     exit(1);
 }
@@ -633,13 +616,18 @@ ok($csv['code'] === 200 && strpos($csv['body'], $c2awb) === false && strpos($csv
 ok(strpos($csv['body'], "'=HYPERLINK") !== false && strpos($csv['body'], "'@SUM(1)") !== false && strpos($csv['body'], ',=HYPERLINK') === false,
     "CSV formula injection से बचाव (= और @ से शुरू वाले टेक्स्ट के आगे ')");
 $xl = $web->req('GET', 'export/parcels.php?format=xlsx&customer_id=' . $C2['id']);
-$tmp = tempnam(sys_get_temp_dir(), 'xl');
-file_put_contents($tmp, $xl['body']);
-require_once APP_ROOT . '/includes/spreadsheet.php';
-$sheet = xlsx_read($tmp, 100000, 30 * 1048576);
-@unlink($tmp);
-$flat = json_encode($sheet['rows'], JSON_UNESCAPED_UNICODE);
-ok(strpos($flat, $c2awb) === false && strpos($flat, $h1) !== false, 'Excel export: सिर्फ अपने पार्सल (और फाइल हमारे reader से पढ़ी गई)');
+if (class_exists(ZipArchive::class)) {
+    $tmp = tempnam(sys_get_temp_dir(), 'xl');
+    file_put_contents($tmp, $xl['body']);
+    require_once APP_ROOT . '/includes/spreadsheet.php';
+    $sheet = xlsx_read($tmp, 100000, 30 * 1048576);
+    @unlink($tmp);
+    $flat = json_encode($sheet['rows'], JSON_UNESCAPED_UNICODE);
+    ok(strpos($flat, $c2awb) === false && strpos($flat, $h1) !== false, 'Excel export: सिर्फ अपने पार्सल (और फाइल हमारे reader से पढ़ी गई)');
+} else {
+    ok($xl['code'] === 200 && strpos($xl['body'], 'zip extension') !== false && strpos($xl['content_type'], 'text/html') === 0,
+        'zip extension नहीं: Excel export पर 500 की जगह साफ मैसेज', brief($xl));
+}
 $lcsv = $web->req('GET', 'export/ledger.php?format=csv&customer_id=' . $C2['id']);
 ok($lcsv['code'] === 200 && strpos($lcsv['body'], $c2awb) === false, 'लेजर export: customer_id देने पर भी सिर्फ अपना लेजर');
 $adm = $web->req('GET', 'admin/index.php');

@@ -23,7 +23,13 @@ function loadPlaywright() {
   console.error('playwright नहीं मिला। चलाएं: npm i -D playwright && npx playwright install chromium');
   process.exit(2);
 }
-const { chromium } = loadPlaywright();
+const pw = loadPlaywright();
+const browserName = (process.env.BROWSER || 'chromium').toLowerCase();
+const browserType = pw[browserName];
+if (!browserType || !['chromium', 'firefox', 'webkit'].includes(browserName)) {
+  console.error('BROWSER chromium, firefox या webkit होना चाहिए');
+  process.exit(2);
+}
 
 const args = process.argv.slice(2);
 const base = (args.find(a => /^https?:\/\//.test(a)) || '').replace(/\/+$/, '');
@@ -48,7 +54,12 @@ function ok(cond, label, detail = '') {
 }
 const section = t => console.log(`\n=== ${t} ===`);
 
-const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH || undefined });
+const browser = await browserType.launch({
+  headless: true,
+  executablePath: browserName === 'chromium' ? (process.env.CHROME_PATH || undefined) : undefined,
+});
+console.log(`ब्राउज़र: ${browserName} ${browser.version()}`);
+const shot = name => path.join(outDir, `${browserName}_${name}.png`);
 const jsErrors = [];
 function watch(page, tag) {
   page.on('pageerror', e => jsErrors.push(`[${tag}] pageerror: ${e.message}`));
@@ -102,7 +113,7 @@ try {
   const recentDates = await page.locator('.card', { hasText: 'हाल के पार्सल' }).locator('tbody tr td:first-child').allInnerTexts();
   const iso = recentDates.map(d => d.split('-').reverse().join('-'));
   ok(iso.length > 1 && iso.every((d, i) => i === 0 || iso[i - 1] >= d), 'हाल के पार्सल बुकिंग तारीख से (नए पहले)', recentDates.join(','));
-  await page.screenshot({ path: path.join(outDir, 'admin_dashboard.png'), fullPage: true });
+  await page.screenshot({ path: shot('admin_dashboard'), fullPage: true });
   const pages = ['admin/customers.php', 'admin/customer_form.php', 'admin/parcels.php', 'admin/parcel_form.php', 'admin/import.php', 'admin/payments.php',
     'admin/ledger.php', 'admin/api_keys.php', 'admin/settings.php', 'admin/audit.php', 'change_password.php'];
   for (const p of pages) {
@@ -245,7 +256,7 @@ try {
   const rep = await page.locator('#importReport').innerText();
   ok(/1\s*नए पार्सल/.test(rep) && /1\s*एरर/.test(rep), 'रिपोर्ट: 1 नया, 1 एरर', rep);
   ok(rep.includes('Seller GSTIN') && rep.includes('AWB में space'), 'न पहचाना कॉलम और एरर का कारण दिखा');
-  await page.screenshot({ path: path.join(outDir, 'admin_import_report.png'), fullPage: true });
+  await page.screenshot({ path: shot('admin_import_report'), fullPage: true });
   await page.goto(base + '/admin/parcels.php?q=' + uniq + 'I1');
   await page.waitForFunction(() => !document.querySelector('#parcelRows').textContent.includes('लोड हो रहा'));
   await Promise.all([page.waitForNavigation(), page.click('#parcelRows a.btn')]);
@@ -265,13 +276,15 @@ try {
   await Promise.all([page.waitForNavigation(), page.click('#ledgerFilters button[type=submit]')]);
   const cats = await page.locator('.ledger-table tbody tr:not(.opening) .badge').allInnerTexts();
   ok(cats.length > 0 && cats.every(c => c === 'COD डिलीवर'), 'लेजर कैटेगरी फिल्टर');
-  await page.screenshot({ path: path.join(outDir, 'admin_ledger.png'), fullPage: true });
+  await page.screenshot({ path: shot('admin_ledger'), fullPage: true });
   await ctx.close();
 
   // ==================================================================
   section('9. मोबाइल लेआउट (390×844)');
   // ==================================================================
-  const mctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+  // Firefox में isMobile/hasTouch नहीं चलते, वहां सिर्फ छोटा viewport
+  const mobileOpts = browserName === 'firefox' ? {} : { isMobile: true, hasTouch: true };
+  const mctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, ...mobileOpts });
   const m = await mctx.newPage();
   watch(m, 'mobile');
   await m.goto(base + '/login.php');
@@ -293,17 +306,36 @@ try {
   ok(theadHidden && tdBefore && tdBefore !== 'none', 'मोबाइल पर टेबल कार्ड में (thead छिपा, लेबल ::before से)', tdBefore);
   const overflow = await m.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   ok(overflow <= 2, 'मोबाइल पर horizontal scroll नहीं', 'overflow=' + overflow);
-  await m.screenshot({ path: path.join(outDir, 'mobile_dashboard.png'), fullPage: true });
+  await m.screenshot({ path: shot('mobile_dashboard'), fullPage: true });
   await m.goto(base + '/admin/parcels.php');
   await m.waitForFunction(() => !document.querySelector('#parcelRows').textContent.includes('लोड हो रहा'));
   const ov2 = await m.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   ok(ov2 <= 2, 'मोबाइल पार्सल लिस्ट कार्ड में, horizontal scroll नहीं', 'overflow=' + ov2);
-  await m.screenshot({ path: path.join(outDir, 'mobile_parcels.png'), fullPage: false });
+  await m.screenshot({ path: shot('mobile_parcels'), fullPage: false });
   await m.goto(base + '/admin/parcel_form.php');
   await m.fill('#actual_weight', '1.2kg');
   ok((await m.locator('#weightCalc').innerText()).includes('Actual Weight लगा'), 'मोबाइल पर भी लाइव वेट कैलकुलेशन');
-  await m.screenshot({ path: path.join(outDir, 'mobile_parcel_form.png'), fullPage: true });
+  await m.screenshot({ path: shot('mobile_parcel_form'), fullPage: true });
   await mctx.close();
+
+  // ==================================================================
+  section('9b. टैबलेट लेआउट (768×1024)');
+  // ==================================================================
+  const tctx = await browser.newContext({ viewport: { width: 768, height: 1024 } });
+  const t = await tctx.newPage();
+  watch(t, 'tablet');
+  await t.goto(base + '/login.php');
+  await t.fill('#login', adminUser);
+  await t.fill('#password', adminPass);
+  await Promise.all([t.waitForNavigation(), t.click('button[type=submit]')]);
+  for (const p of ['admin/index.php', 'admin/parcels.php', 'admin/payments.php', 'admin/audit.php', 'admin/parcel_form.php']) {
+    await t.goto(base + '/' + p);
+    await t.waitForTimeout(400);
+    const ov = await t.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    ok(ov <= 2, `टैबलेट: ${p} में horizontal scroll नहीं`, 'overflow=' + ov);
+  }
+  await t.screenshot({ path: shot('tablet_parcel_form'), fullPage: true });
+  await tctx.close();
 
   // ==================================================================
   section('10. कस्टमर पैनल');
@@ -332,7 +364,7 @@ try {
   await c.goto(base + '/customer/index.php');
   await Promise.all([c.waitForNavigation(), c.click('.user-menu button[type=submit]')]);
   ok(c.url().includes('login.php') && (await c.locator('.alert-success').innerText()).includes('लॉगआउट'), 'लॉगआउट (POST + CSRF)');
-  await c.screenshot({ path: path.join(outDir, 'customer_logout.png') });
+  await c.screenshot({ path: shot('customer_logout') });
   await cctx.close();
 
   // ==================================================================

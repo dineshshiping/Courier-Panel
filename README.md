@@ -323,12 +323,17 @@ curl -X POST 'https://example.com/api/sync_parcel.php?mode=upsert' \
   (हर संवेदनशील फोल्डर में अपनी `.htaccess` भी, ताकि mod_rewrite न हो तब भी ब्लॉक रहे)।
 - बदलाव रिकॉर्ड पैनल से न edit होता है, न delete; कस्टमर को 403।
 
-**Nginx** पर `.htaccess` नहीं चलती; server block में ये जोड़ें:
+**Nginx** पर `.htaccess` नहीं चलती; server block में ये जोड़ें। Nginx पहला मेल खाने वाला regex `location` लेता है,
+इसलिए ये लाइनें `location ~ \.php$` से **ऊपर** रखें (वरना `config/config.php` जैसी फाइल चल जाएगी)।
+Nginx की डिफ़ॉल्ट upload सीमा 1 MB है; Excel import और 2 MB API के लिए `client_max_body_size` बढ़ाएं:
 ```nginx
-location ~ ^/(config|includes|tests|migrations)/ { deny all; }
+client_max_body_size 16M;
+location ~ /(config|includes|tests|migrations|tmp|docs)(/|$) { deny all; }
 location ~ /\.(?!well-known) { deny all; }
-location ~* \.(sql|md|log|ini|mjs)$ { deny all; }
+location ~* \.(sql|md|log|ini|mjs|sh|example|bak)$ { deny all; }
+# इसके बाद आपका location ~ \.php$ { ... fastcgi_pass ...; }
 ```
+यह config GitHub Actions में Nginx + PHP-FPM पर टेस्ट होता है (`.github/workflows/tests.yml`)।
 
 ---
 
@@ -374,8 +379,26 @@ node tests/browser_test.mjs http://localhost/courier-panel --admin=admin:आप�
 - पास/फेल हिंदी में; कोई फेल हो तो exit code 1।
 - `api_test.php` के 20/15/16 parallel request वाले टेस्ट के लिए सर्वर को एक साथ कई request संभालनी चाहिए
   (Apache/PHP-FPM पर होता है; `php -S` के साथ `PHP_CLI_SERVER_WORKERS=8` दें)।
+- `unit_test.php` (सर्वर/DB के बिना) और `smoke_test.php` (हर पेज + असली फॉर्म POST; `--big` = 5000 रो upload) भी हैं:
+  ```bash
+  php tests/unit_test.php
+  php tests/smoke_test.php http://localhost/courier-panel --allow-db-writes [--big]
+  ```
+  `smoke_test.php` एडमिन का पासवर्ड कुछ देर के लिए बदलता है और आखिर में पुराना वापस रख देता है।
 - `browser_test.mjs` डेमो डेटा (DEMO1) मांगता है। एडमिन का पासवर्ड अभी `Admin@123` हो तो टेस्ट उसे बदलता है और नया पासवर्ड
   console में छापता है (`--new-pass=` से खुद दे सकते हैं)। Screenshots `tests/output/` में।
+
+### GitHub पर अपने-आप टेस्ट (GitHub Actions)
+
+हर push और pull request पर `.github/workflows/tests.yml` ये सब चलाता है:
+
+| समूह | किन हालात में |
+|---|---|
+| Unit | PHP 8.0, 8.1, 8.2, 8.3, 8.4, 8.5 |
+| DB | PHP × MySQL 5.7 / 8.0 / 8.4 / 9 और MariaDB 10.3 / 10.6 / 10.11 / 11.4 |
+| हालात | डोमेन root में, फोल्डर नाम में space, `APP_BASE_URL`, HTTPS proxy + Cloudflare (force_https, Secure cookie, हर यूजर का अलग IP), zip extension के बिना, कम memory (64M) में 5000 रो upload, hardened hosting (`open_basedir`, `disable_functions`, /tmp बंद), strict SQL mode (`ANSI_QUOTES`, `NO_BACKSLASH_ESCAPES`) + अलग time zone, debug mode + `database.sql`, पुरानी installation + migrations |
+| वेब सर्वर | Apache + mod_php, Apache + PHP-FPM (mod_php नहीं), Apache बिना mod_rewrite, Nginx + PHP-FPM |
+| Browser | Chromium, Firefox, WebKit (डेस्कटॉप, मोबाइल, टैबलेट); screenshots Artifacts में |
 
 ---
 

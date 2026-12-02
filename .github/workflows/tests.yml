@@ -8,27 +8,66 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DB_HOST: 127.0.0.1
+  DB_PORT: '3306'
+  DB_NAME: courier_panel
+  DB_USER: root
+  DB_PASS: root
+
 jobs:
-  # ------------------------------------------------------------------
-  # PHP built-in server + अलग-अलग PHP / MySQL / MariaDB वर्जन
-  # ------------------------------------------------------------------
-  tests:
-    name: PHP ${{ matrix.php }} + ${{ matrix.db }}
+  # ==================================================================
+  # 1. Unit टेस्ट + syntax: हर PHP वर्जन (DB नहीं)
+  # ==================================================================
+  unit:
+    name: Unit · PHP ${{ matrix.php }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.0', '8.1', '8.2', '8.3', '8.4', '8.5']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: zip, mbstring, curl, xml, simplexml, dom
+          ini-values: error_reporting=E_ALL, display_errors=On
+          coverage: none
+      - name: PHP syntax check
+        run: |
+          out=$(find . -name '*.php' -not -path './.git/*' -exec php -l {} \; 2>&1 | grep -v '^No syntax errors' || true)
+          if [ -n "$out" ]; then echo "$out"; exit 1; fi
+          echo "सभी PHP फाइलें ठीक"
+      - name: Unit tests
+        run: php tests/unit_test.php
+      - name: XLSX/CSV/normalize tests (DB के बिना)
+        run: php tests/import_test.php
+
+  # ==================================================================
+  # 2. PHP × MySQL/MariaDB वर्जन
+  # ==================================================================
+  db:
+    name: PHP ${{ matrix.php }} · ${{ matrix.db }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         include:
-          - php: '8.0'
-            db: mysql:5.7
-          - php: '8.3'
-            db: mariadb:10.3
-          - php: '8.3'
-            db: mysql:8.0
-            browser: true
-          - php: '8.4'
-            db: mariadb:11.4
+          - { php: '8.0', db: 'mysql:5.7' }
+          - { php: '8.1', db: 'mariadb:10.3' }
+          - { php: '8.2', db: 'mariadb:10.6' }
+          - { php: '8.3', db: 'mysql:8.0' }
+          - { php: '8.3', db: 'mariadb:10.11' }
+          - { php: '8.4', db: 'mysql:8.4' }
+          - { php: '8.4', db: 'mariadb:11.4' }
+          - { php: '8.5', db: 'mysql:9' }
     services:
       db:
         image: ${{ matrix.db }}
@@ -37,176 +76,285 @@ jobs:
           MYSQL_DATABASE: courier_panel
           MARIADB_ROOT_PASSWORD: root
           MARIADB_DATABASE: courier_panel
-        ports:
-          - 3306:3306
+        ports: ['3306:3306']
         options: >-
           --health-cmd="mysqladmin ping -h 127.0.0.1 -proot || mariadb-admin ping -h 127.0.0.1 -proot || healthcheck.sh --connect"
-          --health-interval=5s --health-timeout=5s --health-retries=30
+          --health-interval=5s --health-timeout=5s --health-retries=40
     env:
-      DB_HOST: 127.0.0.1
-      DB_PORT: '3306'
-      DB_NAME: courier_panel
-      DB_USER: root
-      DB_PASS: root
       BASE_URL: http://127.0.0.1:8000/courier-panel
     steps:
       - uses: actions/checkout@v4
-
       - uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
           extensions: pdo_mysql, zip, mbstring, curl, xml, simplexml, dom
-          ini-values: memory_limit=512M, error_reporting=E_ALL
+          ini-values: memory_limit=512M
           coverage: none
-
-      - name: PHP syntax check (php -l)
+      - name: Database तैयार
         run: |
-          out=$(find . -name '*.php' -not -path './.git/*' -exec php -l {} \; 2>&1 | grep -v '^No syntax errors' || true)
-          if [ -n "$out" ]; then echo "$out"; exit 1; fi
-          echo "सभी PHP फाइलें ठीक"
-
-      - name: Wait for database
-        run: |
-          for i in $(seq 1 60); do mysql -h127.0.0.1 -uroot -proot -e 'SELECT VERSION()' && break; sleep 2; done
-
-      - name: Load schema + demo data
-        run: |
+          for i in $(seq 1 60); do mysql -h127.0.0.1 -uroot -proot -e 'SELECT VERSION(), @@sql_mode' && break; sleep 2; done
           M="mysql -h127.0.0.1 -uroot -proot --default-character-set=utf8mb4 courier_panel"
           $M < database_shared_hosting.sql
           $M < sample_data.sql
-          $M < sample_data.sql   # दोबारा चलाने पर डुप्लीकेट नहीं बनने चाहिए
-          $M -e "SELECT COUNT(*) AS parcels FROM parcels; SELECT COUNT(*) AS settlements FROM settlements; SELECT COUNT(*) AS users FROM users;"
-          test "$($M -N -e 'SELECT COUNT(*) FROM parcels')" = "200"
-          test "$($M -N -e 'SELECT COUNT(*) FROM users')" = "6"
-
-      - name: remove_sample_data.sql check (on a copy)
+          $M < sample_data.sql
+          test "$($M -N -e 'SELECT COUNT(*) FROM parcels')" = 200
+          test "$($M -N -e 'SELECT COUNT(*) FROM users')" = 6
+          echo "sample_data दो बार चलाया: 200 पार्सल, 6 यूजर (कोई डुप्लीकेट नहीं)"
+      - name: remove_sample_data.sql (अलग DB में)
         run: |
           mysql -h127.0.0.1 -uroot -proot -e "CREATE DATABASE cp_copy CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
           M="mysql -h127.0.0.1 -uroot -proot --default-character-set=utf8mb4 cp_copy"
-          $M < database_shared_hosting.sql
-          $M < sample_data.sql
-          $M < remove_sample_data.sql
-          test "$($M -N -e 'SELECT COUNT(*) FROM parcels')" = "0"
-          test "$($M -N -e 'SELECT COUNT(*) FROM users')" = "1"
+          $M < database_shared_hosting.sql && $M < sample_data.sql && $M < remove_sample_data.sql
+          test "$($M -N -e 'SELECT COUNT(*) FROM parcels')" = 0
+          test "$($M -N -e 'SELECT COUNT(*) FROM users')" = 1
           mysql -h127.0.0.1 -uroot -proot -e "DROP DATABASE cp_copy"
-
-      - name: Start PHP server (सब-फोल्डर /courier-panel में)
+      - name: PHP server (/courier-panel)
         run: |
-          mkdir -p /tmp/www
-          ln -s "$GITHUB_WORKSPACE" /tmp/www/courier-panel
+          mkdir -p /tmp/www && ln -s "$GITHUB_WORKSPACE" /tmp/www/courier-panel
           PHP_CLI_SERVER_WORKERS=8 nohup php -S 127.0.0.1:8000 -t /tmp/www > /tmp/php-server.log 2>&1 &
           for i in $(seq 1 30); do curl -fs -o /dev/null "$BASE_URL/login.php" && break; sleep 1; done
-          curl -fsS -o /dev/null -w 'login.php -> %{http_code}\n' "$BASE_URL/login.php"
-
-      - name: Import / XLSX / CSV tests
-        run: php tests/import_test.php --allow-db-writes
-
-      - name: API tests
-        run: php tests/api_test.php "$BASE_URL" --allow-db-writes
-
-      - uses: actions/setup-node@v4
-        if: matrix.browser
-        with:
-          node-version: '22'
-
-      - name: Browser tests (Playwright, headless Chromium)
-        if: matrix.browser
-        run: |
-          npm install --no-save --no-audit --no-fund playwright@1
-          npx playwright install --with-deps chromium
-          node tests/browser_test.mjs "$BASE_URL" --admin=admin:Admin@123 --customer=demo_sharma:Demo@1234 --new-pass=CiAdmin@2026
-
-      - name: Server log (failure)
+      - run: php tests/import_test.php --allow-db-writes
+      - run: php tests/api_test.php "$BASE_URL" --allow-db-writes
+      - run: php tests/smoke_test.php "$BASE_URL" --allow-db-writes
+      - name: Server log
         if: failure()
         run: tail -n 200 /tmp/php-server.log || true
 
-      - name: Upload screenshots
-        if: always() && matrix.browser
-        uses: actions/upload-artifact@v4
-        with:
-          name: browser-screenshots
-          path: tests/output/
-          if-no-files-found: ignore
-
-  # ------------------------------------------------------------------
-  # Apache + mod_php: .htaccess नियम, <IfModule mod_php.c> वाली php_value, config.php
-  # ------------------------------------------------------------------
-  apache:
-    name: Apache + mod_php (.htaccess)
+  # ==================================================================
+  # 3. अलग-अलग हालात (PHP 8.3 + MySQL 8.0)
+  # ==================================================================
+  conditions:
+    name: हालत · ${{ matrix.name }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: root-install (डोमेन के root में)
+            path: ''
+            url_path: ''
+          - name: space-subfolder ("/my panel/courier")
+            path: '/my panel/courier'
+            url_path: '/my%20panel/courier'
+          - name: APP_BASE_URL env (/a/b/panel)
+            path: '/a/b/panel'
+            url_path: '/a/b/panel'
+            app_base_url: 'http://127.0.0.1:8000/a/b/panel'
+          - name: https-proxy + Cloudflare (force_https, trusted proxy)
+            path: '/courier-panel'
+            url_path: '/courier-panel'
+            force_https: 'true'
+            trusted_proxies: '127.0.0.1'
+            extra_headers: 'X-Forwarded-Proto: https'
+            smoke_flags: '--expect-https --proxy-checks'
+          - name: no-zip (PHP zip extension नहीं)
+            path: '/courier-panel'
+            url_path: '/courier-panel'
+            extensions: ':zip'
+          - name: low-resources (memory 64M, 30s, 5000 रो upload)
+            path: '/courier-panel'
+            url_path: '/courier-panel'
+            server_ini: '-d memory_limit=64M -d max_execution_time=30 -d upload_max_filesize=12M -d post_max_size=14M'
+            cli_ini: '-d memory_limit=128M'
+            smoke_flags: '--big'
+            import_flags: '--big'
+          - name: hardened-hosting (open_basedir, disable_functions, /tmp बंद)
+            path: '/courier-panel'
+            url_path: '/courier-panel'
+            pre_cmd: 'mkdir -p "$GITHUB_WORKSPACE/tmp/sessions" "$GITHUB_WORKSPACE/tmp/uploads"'
+            server_ini: '-d open_basedir=$GITHUB_WORKSPACE:/tmp/www -d upload_tmp_dir=$GITHUB_WORKSPACE/tmp/uploads -d session.save_path=$GITHUB_WORKSPACE/tmp/sessions -d disable_functions=set_time_limit,ini_set,header_remove,exec,shell_exec,system,passthru,proc_open,popen,putenv'
+          - name: strict-sql + timezones (ANSI_QUOTES, NO_BACKSLASH_ESCAPES, DB=New York, PHP=UTC)
+            path: '/courier-panel'
+            url_path: '/courier-panel'
+            sql_mode: 'ANSI_QUOTES,STRICT_ALL_TABLES,ONLY_FULL_GROUP_BY,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION,NO_BACKSLASH_ESCAPES,PIPES_AS_CONCAT'
+            db_tz: 'America/New_York'
+            runner_tz: 'Pacific/Honolulu'
+            server_ini: '-d date.timezone=UTC'
+          - name: debug-mode + database.sql (APP_DEBUG, display_errors=On)
+            path: '/courier-panel'
+            url_path: '/courier-panel'
+            app_debug: 'true'
+            server_ini: '-d display_errors=On -d error_reporting=-1'
+            use_database_sql: 'true'
+          - name: पुरानी installation + migrations
+            path: '/courier-panel'
+            url_path: '/courier-panel'
+            migration: 'true'
     services:
       db:
         image: mysql:8.0
         env:
           MYSQL_ROOT_PASSWORD: root
           MYSQL_DATABASE: courier_panel
-        ports:
-          - 3306:3306
+          TZ: ${{ matrix.db_tz || 'UTC' }}
+        ports: ['3306:3306']
         options: >-
           --health-cmd="mysqladmin ping -h 127.0.0.1 -proot"
-          --health-interval=5s --health-timeout=5s --health-retries=30
+          --health-interval=5s --health-timeout=5s --health-retries=40
+    env:
+      BASE_URL: http://127.0.0.1:8000${{ matrix.url_path }}
+      APP_BASE_URL: ${{ matrix.app_base_url }}
+      APP_FORCE_HTTPS: ${{ matrix.force_https || 'false' }}
+      APP_TRUSTED_PROXIES: ${{ matrix.trusted_proxies }}
+      APP_DEBUG: ${{ matrix.app_debug || 'false' }}
+      TEST_EXTRA_HEADERS: ${{ matrix.extra_headers }}
+      TZ: ${{ matrix.runner_tz || 'UTC' }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Install Apache + mod_php
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: pdo_mysql, mbstring, curl, xml, simplexml, dom, ${{ matrix.extensions || 'zip' }}
+          coverage: none
+      - name: Extensions
+        run: php -r 'echo "ZipArchive: ", class_exists("ZipArchive") ? "हां" : "नहीं", "\n";'
+      - name: Database तैयार
         run: |
-          sudo apt-get update -q
-          V=$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')
-          echo "PHP $V"
-          sudo apt-get install -y -q apache2 libapache2-mod-php$V php$V-mysql php$V-zip php$V-mbstring php$V-xml php$V-curl
-          sudo a2enmod rewrite headers expires
-          sudo tee /etc/apache2/conf-available/courier.conf > /dev/null <<'EOF'
-          <Directory /var/www/html>
-              AllowOverride All
-              Require all granted
-          </Directory>
-          EOF
-          sudo a2enconf courier
-          sudo rm -f /var/www/html/index.html
-          sudo mkdir -p /var/www/html/courier-panel
-          sudo cp -a . /var/www/html/courier-panel/
-          sudo rm -rf /var/www/html/courier-panel/.git
-          sudo tee /var/www/html/courier-panel/config/config.php > /dev/null <<'EOF'
-          <?php
-          $cfg = require __DIR__ . '/config.example.php';
-          $cfg['db'] = ['host' => '127.0.0.1', 'port' => 3306, 'name' => 'courier_panel', 'user' => 'root', 'pass' => 'root', 'socket' => ''];
-          return $cfg;
-          EOF
-          echo '<?php echo ini_get("upload_max_filesize"), "|", ini_get("post_max_size");' | sudo tee /var/www/html/courier-panel/ini_probe.php > /dev/null
-          sudo systemctl restart apache2
+          for i in $(seq 1 60); do mysql -h127.0.0.1 -uroot -proot -e 'SELECT 1' && break; sleep 2; done
+          M="mysql -h127.0.0.1 -uroot -proot --default-character-set=utf8mb4"
+          if [ "${{ matrix.migration }}" = "true" ]; then
+            bash tests/ci/migration_check.sh
+          elif [ "${{ matrix.use_database_sql }}" = "true" ]; then
+            $M -e "DROP DATABASE courier_panel"
+            $M < database.sql
+            $M courier_panel < sample_data.sql
+            echo "database.sql (CREATE DATABASE + USE) से installation"
+          else
+            $M courier_panel < database_shared_hosting.sql
+            $M courier_panel < sample_data.sql
+          fi
+          if [ -n "${{ matrix.sql_mode }}" ]; then
+            $M -e "SET GLOBAL sql_mode = '${{ matrix.sql_mode }}'"
+          fi
+          $M -e "SELECT @@GLOBAL.sql_mode, @@system_time_zone, NOW()"
+          date
+      - name: PHP server (${{ matrix.path || '/' }})
+        run: |
+          if [ -z "${{ matrix.path }}" ]; then
+            DOCROOT="$GITHUB_WORKSPACE"
+          else
+            DOCROOT=/tmp/www
+            mkdir -p "/tmp/www$(dirname "${{ matrix.path }}")"
+            ln -s "$GITHUB_WORKSPACE" "/tmp/www${{ matrix.path }}"
+          fi
+          ${{ matrix.pre_cmd }}
+          PHP_CLI_SERVER_WORKERS=8 nohup php ${{ matrix.server_ini }} -S 127.0.0.1:8000 -t "$DOCROOT" > /tmp/php-server.log 2>&1 &
+          HDR=(); if [ -n "$TEST_EXTRA_HEADERS" ]; then HDR=(-H "$TEST_EXTRA_HEADERS"); fi
+          for i in $(seq 1 30); do curl -fs "${HDR[@]}" -o /dev/null "$BASE_URL/login.php" && break; sleep 1; done
+          curl -s "${HDR[@]}" "$BASE_URL/login.php" | grep -oE '(href|src|action)="[^"]+"' | head -4
+      - name: Import tests
+        run: php ${{ matrix.cli_ini }} tests/import_test.php --allow-db-writes ${{ matrix.import_flags }}
+      - name: API tests
+        run: php ${{ matrix.cli_ini }} tests/api_test.php "$BASE_URL" --allow-db-writes
+      - name: Smoke tests
+        run: php ${{ matrix.cli_ini }} tests/smoke_test.php "$BASE_URL" --allow-db-writes ${{ matrix.smoke_flags }}
+      - name: Server log
+        if: failure()
+        run: tail -n 200 /tmp/php-server.log || true
 
-      - name: Load schema + demo data
+  # ==================================================================
+  # 4. असली वेब सर्वर: Apache (mod_php / PHP-FPM / बिना mod_rewrite), Nginx + PHP-FPM
+  # ==================================================================
+  webserver:
+    name: सर्वर · ${{ matrix.mode }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [apache-modphp, apache-fpm, apache-norewrite, nginx-fpm]
+    services:
+      db:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: courier_panel
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -proot"
+          --health-interval=5s --health-timeout=5s --health-retries=40
+    env:
+      BASE_URL: http://127.0.0.1/courier-panel
+    steps:
+      - uses: actions/checkout@v4
+      - name: Database तैयार
         run: |
           for i in $(seq 1 60); do mysql -h127.0.0.1 -uroot -proot -e 'SELECT 1' && break; sleep 2; done
           M="mysql -h127.0.0.1 -uroot -proot --default-character-set=utf8mb4 courier_panel"
-          $M < database_shared_hosting.sql
-          $M < sample_data.sql
-
-      - name: .htaccess rules and mod_php settings
+          $M < database_shared_hosting.sql && $M < sample_data.sql
+      - name: वेब सर्वर लगाएं
+        run: bash tests/ci/setup_webserver.sh ${{ matrix.mode }}
+      - name: ब्लॉक नियम, listing, PHP सेटिंग (.htaccess / .user.ini)
         run: |
-          U=http://127.0.0.1/courier-panel
-          fail=0
-          check() { code=$(curl -s -o /dev/null -w '%{http_code}' "$U/$1"); if [ "$code" = "$2" ]; then echo "OK   $2 /$1"; else echo "FAIL /$1 => $code (expected $2)"; fail=1; fi; }
-          check "" 303
-          check login.php 200
-          check assets/css/style.css 200
-          check api/sync_parcel.php 405
-          for p in config/config.php config/config.example.php config/ includes/db.php includes/ tests/api_test.php tests/ \
-                   migrations/ migrations/001_users_password_columns.sql database.sql database_shared_hosting.sql sample_data.sql \
-                   README.md docs/original_prompt.md .htaccess .user.ini .gitignore tests/browser_test.mjs; do
-            check "$p" 403
-          done
-          code=$(curl -s -o /dev/null -w '%{http_code}' "$U/assets/"); if [ "$code" = "200" ]; then echo "FAIL directory listing"; fail=1; else echo "OK   $code /assets/ (listing बंद)"; fi
-          ini=$(curl -s "$U/ini_probe.php"); echo "upload_max_filesize|post_max_size = $ini"
-          [ "$ini" = "12M|14M" ] || { echo "FAIL mod_php php_value नहीं लगा"; fail=1; }
-          curl -s -D - -o /dev/null "$U/login.php" | grep -iE 'content-security-policy|x-frame-options|x-content-type-options|set-cookie'
+          bash tests/ci/check_paths.sh "$BASE_URL" 12M
           sudo rm -f /var/www/html/courier-panel/ini_probe.php
-          exit $fail
-
-      - name: API tests (Apache)
-        run: php /var/www/html/courier-panel/tests/api_test.php http://127.0.0.1/courier-panel --allow-db-writes
-
-      - name: Apache error log (failure)
+      - name: Smoke tests (5000 रो upload के साथ)
+        run: php /var/www/html/courier-panel/tests/smoke_test.php "$BASE_URL" --allow-db-writes --big
+      - name: API tests
+        run: php /var/www/html/courier-panel/tests/api_test.php "$BASE_URL" --allow-db-writes
+      - name: Server logs
         if: failure()
-        run: sudo tail -n 100 /var/log/apache2/error.log || true
+        run: |
+          sudo tail -n 80 /var/log/apache2/error.log 2>/dev/null || true
+          sudo tail -n 80 /var/log/nginx/error.log 2>/dev/null || true
+          sudo tail -n 80 /var/log/php*-fpm.log 2>/dev/null || true
+
+  # ==================================================================
+  # 5. Browsers: Chromium, Firefox, WebKit (डेस्कटॉप, मोबाइल, टैबलेट)
+  # ==================================================================
+  browser:
+    name: Browser · ${{ matrix.browser }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    services:
+      db:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: courier_panel
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -proot"
+          --health-interval=5s --health-timeout=5s --health-retries=40
+    env:
+      BASE_URL: http://127.0.0.1:8000/courier-panel
+      BROWSER: ${{ matrix.browser }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: pdo_mysql, zip, mbstring, curl, xml, simplexml, dom
+          coverage: none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Database + PHP server
+        run: |
+          for i in $(seq 1 60); do mysql -h127.0.0.1 -uroot -proot -e 'SELECT 1' && break; sleep 2; done
+          M="mysql -h127.0.0.1 -uroot -proot --default-character-set=utf8mb4 courier_panel"
+          $M < database_shared_hosting.sql && $M < sample_data.sql
+          mkdir -p /tmp/www && ln -s "$GITHUB_WORKSPACE" /tmp/www/courier-panel
+          PHP_CLI_SERVER_WORKERS=8 nohup php -S 127.0.0.1:8000 -t /tmp/www > /tmp/php-server.log 2>&1 &
+          for i in $(seq 1 30); do curl -fs -o /dev/null "$BASE_URL/login.php" && break; sleep 1; done
+      - name: Playwright + ${{ matrix.browser }}
+        run: |
+          npm install --no-save --no-audit --no-fund playwright@1
+          npx playwright install --with-deps ${{ matrix.browser }}
+          sudo apt-get install -y -q fonts-noto-core > /dev/null 2>&1 || true
+      - name: Browser tests
+        run: node tests/browser_test.mjs "$BASE_URL" --admin=admin:Admin@123 --customer=demo_sharma:Demo@1234 --new-pass=CiAdmin@2026
+      - name: Server log
+        if: failure()
+        run: tail -n 200 /tmp/php-server.log || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots-${{ matrix.browser }}
+          path: tests/output/
+          if-no-files-found: ignore

@@ -12,6 +12,7 @@ if (PHP_SAPI !== 'cli') {
     exit('सिर्फ CLI से चलाएं।');
 }
 $withDb = in_array('--allow-db-writes', $argv, true);
+$big = in_array('--big', $argv, true);
 require dirname(__DIR__) . '/includes/bootstrap.php';
 require APP_ROOT . '/includes/import_service.php';
 
@@ -85,84 +86,106 @@ function cells_of(array $sheet): array
     return array_map(static fn($r) => $r['cells'], $sheet['rows']);
 }
 $MAXX = 30 * 1048576;
+$HAS_ZIP = class_exists(ZipArchive::class);
 
 echo "Courier Panel — XLSX/CSV/Import टेस्ट\n";
 
 // ======================================================================
 echo "\n=== 1. XLSX reader ===\n";
 // ======================================================================
-// a) अपना writer -> reader
-$p = tmpfile_path('xlsx');
-xlsx_write([['name' => 'Parcels', 'header' => ['awb', 'cod_amount', 'receiver_name'], 'rows' => [['A1', 1499.5, 'राम <b>&'], ['00123', 20, '😀']], 'types' => ['text', 'money', 'text']],
-    ['name' => 'Instructions', 'header' => ['x'], 'rows' => [['y']]]], $p);
-$s = xlsx_read($p, 100, $MAXX);
-$c = cells_of($s);
-ok($s['sheet'] === 'Parcels' && $c[1] === [0 => 'A1', 1 => '1499.5', 2 => 'राम <b>&'] && $c[2][0] === '00123' && $c[2][2] === '😀',
-    'अपनी बनाई XLSX वापस सही पढ़ी (हिंदी, emoji, 00123 जैसा टेक्स्ट, नंबर)', json_encode($c, JSON_UNESCAPED_UNICODE));
+if (!$HAS_ZIP) {
+    echo "  (PHP zip extension नहीं है: XLSX टेस्ट की जगह साफ एरर की जांच)\n";
+    $err = '';
+    $p = tmpfile_path('xlsx');
+    file_put_contents($p, "PK\x03\x04" . str_repeat("\0", 200));
+    try {
+        xlsx_read($p, 100, $MAXX);
+    } catch (SpreadsheetException $e) {
+        $err = $e->getMessage();
+    }
+    ok(strpos($err, 'zip') !== false, 'zip नहीं: XLSX पढ़ने पर साफ एरर (' . $err . ')');
+    $err = '';
+    try {
+        xlsx_write([['name' => 'x', 'rows' => [[1]]]], tmpfile_path('xlsx'));
+    } catch (SpreadsheetException $e) {
+        $err = $e->getMessage();
+    }
+    ok(strpos($err, 'zip') !== false, 'zip नहीं: XLSX बनाने पर साफ एरर');
+} else {
+    // a) अपना writer -> reader
+    $p = tmpfile_path('xlsx');
+    xlsx_write([['name' => 'Parcels', 'header' => ['awb', 'cod_amount', 'receiver_name'], 'rows' => [['A1', 1499.5, 'राम <b>&'], ['00123', 20, '😀']], 'types' => ['text', 'money', 'text']],
+        ['name' => 'Instructions', 'header' => ['x'], 'rows' => [['y']]]], $p);
+    $s = xlsx_read($p, 100, $MAXX);
+    $c = cells_of($s);
+    ok($s['sheet'] === 'Parcels' && $c[1] === [0 => 'A1', 1 => '1499.5', 2 => 'राम <b>&'] && $c[2][0] === '00123' && $c[2][2] === '😀',
+        'अपनी बनाई XLSX वापस सही पढ़ी (हिंदी, emoji, 00123 जैसा टेक्स्ट, नंबर)', json_encode($c, JSON_UNESCAPED_UNICODE));
 
-// b) openpyxl जैसी: sharedStrings.xml नहीं, inlineStr, Excel serial date, बड़ा नंबर E+11
-$sheet = '<?xml version="1.0"?><worksheet xmlns="' . XLSX_NS_MAIN . '"><sheetData>'
-    . '<row r="1"><c r="A1" t="inlineStr"><is><t>AWB No</t></is></c><c r="B1" t="inlineStr"><is><t>Booking Date</t></is></c><c r="C1" t="inlineStr"><is><t>Phone</t></is></c><c r="E1" t="inlineStr"><is><t>Weight (g)</t></is></c></row>'
-    . '<row r="2"><c r="A2"><v>1.23456789012E+11</v></c><c r="B2" s="1"><v>46000</v></c><c r="C2"><v>919876543210</v></c><c r="E2"><v>750</v></c></row>'
-    . '<row r="4"><c r="A4" t="str"><f>CONCAT("X","1")</f><v>X1</v></c><c r="B4" t="b"><v>1</v></c><c r="C4" t="e"><v>#N/A</v></c></row>'
-    . '</sheetData></worksheet>';
-$s = xlsx_read(make_xlsx($sheet), 100, $MAXX);
-$c = $s['rows'];
-ok(($c[0]['cells'][4] ?? '') === 'Weight (g)' && !isset($c[0]['cells'][3]) && $c[1]['cells'][0] === '123456789012' && $c[1]['cells'][1] === '46000' && $c[1]['r'] === 2 && $c[2]['r'] === 4
-    && $c[2]['cells'][0] === 'X1' && $c[2]['cells'][1] === 'TRUE' && !isset($c[2]['cells'][2]),
-    'बिना sharedStrings.xml (openpyxl जैसी), inlineStr, 1.23E+11 -> पूरे अंक, formula string, bool, error cell, रो नंबर', json_encode($c));
-ok(n_date('46000', 'd')[0] === '2025-12-09', 'Excel serial date 46000 = 2025-12-09', (string) n_date('46000', 'd')[0]);
+    // b) openpyxl जैसी: sharedStrings.xml नहीं, inlineStr, Excel serial date, बड़ा नंबर E+11
+    $sheet = '<?xml version="1.0"?><worksheet xmlns="' . XLSX_NS_MAIN . '"><sheetData>'
+        . '<row r="1"><c r="A1" t="inlineStr"><is><t>AWB No</t></is></c><c r="B1" t="inlineStr"><is><t>Booking Date</t></is></c><c r="C1" t="inlineStr"><is><t>Phone</t></is></c><c r="E1" t="inlineStr"><is><t>Weight (g)</t></is></c></row>'
+        . '<row r="2"><c r="A2"><v>1.23456789012E+11</v></c><c r="B2" s="1"><v>46000</v></c><c r="C2"><v>919876543210</v></c><c r="E2"><v>750</v></c></row>'
+        . '<row r="4"><c r="A4" t="str"><f>CONCAT("X","1")</f><v>X1</v></c><c r="B4" t="b"><v>1</v></c><c r="C4" t="e"><v>#N/A</v></c></row>'
+        . '</sheetData></worksheet>';
+    $s = xlsx_read(make_xlsx($sheet), 100, $MAXX);
+    $c = $s['rows'];
+    ok(($c[0]['cells'][4] ?? '') === 'Weight (g)' && !isset($c[0]['cells'][3]) && $c[1]['cells'][0] === '123456789012' && $c[1]['cells'][1] === '46000' && $c[1]['r'] === 2 && $c[2]['r'] === 4
+        && $c[2]['cells'][0] === 'X1' && $c[2]['cells'][1] === 'TRUE' && !isset($c[2]['cells'][2]),
+        'बिना sharedStrings.xml (openpyxl जैसी), inlineStr, 1.23E+11 -> पूरे अंक, formula string, bool, error cell, रो नंबर', json_encode($c));
+    ok(n_date('46000', 'd')[0] === '2025-12-09', 'Excel serial date 46000 = 2025-12-09', (string) n_date('46000', 'd')[0]);
 
-// c) shared strings + rich text + x: prefix + attribute बिना namespace + r attribute नहीं
-$shared = '<?xml version="1.0"?><x:sst xmlns:x="' . XLSX_NS_MAIN . '" count="4"><x:si><x:t>awb</x:t></x:si><x:si><x:r><x:rPr><x:b/></x:rPr><x:t>Consignee </x:t></x:r><x:r><x:t>Name</x:t></x:r></x:si>'
-    . '<x:si><x:t xml:space="preserve"> SF123FPL </x:t></x:si><x:si><x:r><x:t>सुरेश</x:t></x:r><x:r><x:t> कुमार</x:t></x:r><x:rPh><x:t>ignored</x:t></x:rPh></x:si></x:sst>';
-$sheet = '<?xml version="1.0"?><x:worksheet xmlns:x="' . XLSX_NS_MAIN . '"><x:sheetData>'
-    . '<x:row><x:c t="s"><x:v>0</x:v></x:c><x:c t="s"><x:v>1</x:v></x:c></x:row>'
-    . '<x:row><x:c t="s"><x:v>2</x:v></x:c><x:c t="s"><x:v>3</x:v></x:c></x:row></x:sheetData></x:worksheet>';
-$s = xlsx_read(make_xlsx($sheet, $shared, ['prefix' => 'x']), 100, $MAXX);
-$c = cells_of($s);
-ok($c[0] === [0 => 'awb', 1 => 'Consignee Name'] && $c[1] === [0 => ' SF123FPL ', 1 => 'सुरेश कुमार'] && $s['rows'][1]['r'] === 2,
-    'shared strings, rich text, x: prefix namespace, बिना r attribute वाले cell/row', json_encode($c, JSON_UNESCAPED_UNICODE));
+    // c) shared strings + rich text + x: prefix + attribute बिना namespace + r attribute नहीं
+    $shared = '<?xml version="1.0"?><x:sst xmlns:x="' . XLSX_NS_MAIN . '" count="4"><x:si><x:t>awb</x:t></x:si><x:si><x:r><x:rPr><x:b/></x:rPr><x:t>Consignee </x:t></x:r><x:r><x:t>Name</x:t></x:r></x:si>'
+        . '<x:si><x:t xml:space="preserve"> SF123FPL </x:t></x:si><x:si><x:r><x:t>सुरेश</x:t></x:r><x:r><x:t> कुमार</x:t></x:r><x:rPh><x:t>ignored</x:t></x:rPh></x:si></x:sst>';
+    $sheet = '<?xml version="1.0"?><x:worksheet xmlns:x="' . XLSX_NS_MAIN . '"><x:sheetData>'
+        . '<x:row><x:c t="s"><x:v>0</x:v></x:c><x:c t="s"><x:v>1</x:v></x:c></x:row>'
+        . '<x:row><x:c t="s"><x:v>2</x:v></x:c><x:c t="s"><x:v>3</x:v></x:c></x:row></x:sheetData></x:worksheet>';
+    $s = xlsx_read(make_xlsx($sheet, $shared, ['prefix' => 'x']), 100, $MAXX);
+    $c = cells_of($s);
+    ok($c[0] === [0 => 'awb', 1 => 'Consignee Name'] && $c[1] === [0 => ' SF123FPL ', 1 => 'सुरेश कुमार'] && $s['rows'][1]['r'] === 2,
+        'shared strings, rich text, x: prefix namespace, बिना r attribute वाले cell/row', json_encode($c, JSON_UNESCAPED_UNICODE));
 
-// d) Instructions पहली शीट हो तब भी डेटा वाली शीट चुनी जाए, absolute target
-$s2 = '<?xml version="1.0"?><worksheet xmlns="' . XLSX_NS_MAIN . '"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>awb</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>Z1</t></is></c></row></sheetData></worksheet>';
-$s1 = '<?xml version="1.0"?><worksheet xmlns="' . XLSX_NS_MAIN . '"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>help</t></is></c></row></sheetData></worksheet>';
-$s = xlsx_read(make_xlsx($s1, null, ['sheets' => [['Instructions', 'rId1'], ['Data', 'rId2']], 'sheet2' => $s2, 'target' => '/xl/worksheets/sheet1.xml']), 100, $MAXX);
-ok($s['sheet'] === 'Data' && $s['rows'][1]['cells'][0] === 'Z1', 'Instructions शीट छोड़कर डेटा शीट पढ़ी');
+    // d) Instructions पहली शीट हो तब भी डेटा वाली शीट चुनी जाए, absolute target
+    $s2 = '<?xml version="1.0"?><worksheet xmlns="' . XLSX_NS_MAIN . '"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>awb</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>Z1</t></is></c></row></sheetData></worksheet>';
+    $s1 = '<?xml version="1.0"?><worksheet xmlns="' . XLSX_NS_MAIN . '"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>help</t></is></c></row></sheetData></worksheet>';
+    $s = xlsx_read(make_xlsx($s1, null, ['sheets' => [['Instructions', 'rId1'], ['Data', 'rId2']], 'sheet2' => $s2, 'target' => '/xl/worksheets/sheet1.xml']), 100, $MAXX);
+    ok($s['sheet'] === 'Data' && $s['rows'][1]['cells'][0] === 'Z1', 'Instructions शीट छोड़कर डेटा शीट पढ़ी');
 
-// e) zip bomb
-$huge = '<?xml version="1.0"?><worksheet xmlns="' . XLSX_NS_MAIN . '"><sheetData>' . str_repeat('<row><c t="inlineStr"><is><t>AAAAAAAAAA</t></is></c></row>', 700000) . '</sheetData></worksheet>';
-$bomb = make_xlsx($huge);
-unset($huge);
-$err = '';
-try {
-    xlsx_read($bomb, 100000, 5 * 1048576);
-} catch (SpreadsheetException $e) {
-    $err = $e->getMessage();
+    // e) zip bomb
+    $huge = '<?xml version="1.0"?><worksheet xmlns="' . XLSX_NS_MAIN . '"><sheetData>' . str_repeat('<row><c t="inlineStr"><is><t>AAAAAAAAAA</t></is></c></row>', 700000) . '</sheetData></worksheet>';
+    $bomb = make_xlsx($huge);
+    unset($huge);
+    $err = '';
+    try {
+        xlsx_read($bomb, 100000, 5 * 1048576);
+    } catch (SpreadsheetException $e) {
+        $err = $e->getMessage();
+    }
+    ok($err !== '' && filesize($bomb) < 1048576, 'zip bomb (छोटी फाइल, अंदर ' . '~38 MB XML) रोकी गई: ' . $err, 'size=' . filesize($bomb));
+
+    // f) DOCTYPE / entity
+    $err = '';
+    try {
+        xlsx_read(make_xlsx('<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "aaaa">]><worksheet xmlns="' . XLSX_NS_MAIN . '"><sheetData/></worksheet>'), 100, $MAXX);
+    } catch (SpreadsheetException $e) {
+        $err = $e->getMessage();
+    }
+    ok($err !== '', 'DOCTYPE/ENTITY वाली XML रोकी गई (XXE / billion laughs)');
+
+    // g) रो सीमा
+    $rowsXml = '';
+    for ($i = 1; $i <= 30; $i++) {
+        $rowsXml .= "<row r=\"{$i}\"><c r=\"A{$i}\"><v>{$i}</v></c></row>";
+    }
+    $err = '';
+    try {
+        xlsx_read(make_xlsx('<?xml version="1.0"?><worksheet xmlns="' . XLSX_NS_MAIN . '"><sheetData>' . $rowsXml . '</sheetData></worksheet>'), 10, $MAXX);
+    } catch (SpreadsheetException $e) {
+        $err = $e->getMessage();
+    }
+    ok($err !== '', 'अधिकतम रो से ज्यादा पर साफ एरर');
+
 }
-ok($err !== '' && filesize($bomb) < 1048576, 'zip bomb (छोटी फाइल, अंदर ' . '~38 MB XML) रोकी गई: ' . $err, 'size=' . filesize($bomb));
-
-// f) DOCTYPE / entity
-$err = '';
-try {
-    xlsx_read(make_xlsx('<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "aaaa">]><worksheet xmlns="' . XLSX_NS_MAIN . '"><sheetData/></worksheet>'), 100, $MAXX);
-} catch (SpreadsheetException $e) {
-    $err = $e->getMessage();
-}
-ok($err !== '', 'DOCTYPE/ENTITY वाली XML रोकी गई (XXE / billion laughs)');
-
-// g) रो सीमा
-$rowsXml = '';
-for ($i = 1; $i <= 30; $i++) {
-    $rowsXml .= "<row r=\"{$i}\"><c r=\"A{$i}\"><v>{$i}</v></c></row>";
-}
-$err = '';
-try {
-    xlsx_read(make_xlsx('<?xml version="1.0"?><worksheet xmlns="' . XLSX_NS_MAIN . '"><sheetData>' . $rowsXml . '</sheetData></worksheet>'), 10, $MAXX);
-} catch (SpreadsheetException $e) {
-    $err = $e->getMessage();
-}
-ok($err !== '', 'अधिकतम रो से ज्यादा पर साफ एरर');
 
 // ======================================================================
 echo "\n=== 2. फाइल टाइप (extension + magic bytes) ===\n";
@@ -315,9 +338,20 @@ if (!$withDb) {
         ['', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', ''],
         [46000, $pfx . '004', $codeB, 'Serial Date', '9876544444', '400001', 'Ekart', 'Prepaid', '', 'Delivered', '900', '', '', '', 60, '', '', ''],
     ];
-    $f1 = tmpfile_path('xlsx');
-    xlsx_write([['name' => 'Sheet1', 'header' => $hdr, 'rows' => $rows]], $f1);
-    $rep = import_run($f1, 'xlsx', 'courier_mis.xlsx', ['default_customer_id' => $ids['A']]);
+    if ($HAS_ZIP) {
+        $f1 = tmpfile_path('xlsx');
+        xlsx_write([['name' => 'Sheet1', 'header' => $hdr, 'rows' => $rows]], $f1);
+        $rep = import_run($f1, 'xlsx', 'courier_mis.xlsx', ['default_customer_id' => $ids['A']]);
+    } else {
+        $f1 = tmpfile_path('csv');
+        $fh = fopen($f1, 'wb');
+        fputcsv($fh, $hdr, ',', '"', '');
+        foreach ($rows as $rr) {
+            fputcsv($fh, array_map('strval', $rr), ',', '"', '');
+        }
+        fclose($fh);
+        $rep = import_run($f1, 'csv', 'courier_mis.xlsx', ['default_customer_id' => $ids['A']]);
+    }
     $errRows = array_column($rep['errors'], 'row');
     $row4 = array_values(array_filter($rep['errors'], static fn($e) => $e['row'] === 5))[0] ?? ['messages' => []];
     ok($rep['inserted'] === 3 && $rep['failed'] === 2 && $rep['total'] === 5 && $errRows === [4, 5], 'रिपोर्ट: 3 नए, 2 एरर, खाली रो छोड़ी, सही रो नंबर', json_encode($rep, JSON_UNESCAPED_UNICODE));
@@ -366,6 +400,7 @@ if (!$withDb) {
     ok($rep['fatal'] !== null && strpos($rep['fatal'], 'awb') !== false, 'awb कॉलम न हो तो साफ एरर');
 
     // टेम्पलेट खुद import हो सके
+    if ($HAS_ZIP) {
     $tpl = tmpfile_path('xlsx');
     $sample = import_sample_rows();
     foreach ($sample as &$sr) {
@@ -379,7 +414,100 @@ if (!$withDb) {
     ok($rep['inserted'] === 3 && $rep['failed'] === 0 && !$rep['unknown_columns'], 'सैंपल टेम्पलेट की उदाहरण रो बिना एरर import', json_encode($rep, JSON_UNESCAPED_UNICODE));
     ok($t3 && (int) $t3['vol_divisor'] === 4500 && $t3['shipment_type'] === 'B2B' && $t3['status'] === 'RTO' && $t3['weight_basis'] === 'Volumetric',
         'टेम्पलेट रो 3: B2B, custom डिवाइजर 4500, RTO, Volumetric', json_encode($t3));
+    }
     $cleanup();
+}
+
+// ======================================================================
+// 6. बड़ी फाइल (5000 रो) — --allow-db-writes --big
+// ======================================================================
+if ($withDb && $big) {
+    echo "\n=== 6. बड़ी फाइल: 5000 रो (memory_limit=" . ini_get('memory_limit') . ") ===\n";
+    $bsfx = strtoupper(bin2hex(random_bytes(3)));
+    $bpfx = 'BIG' . $bsfx;
+    q("INSERT INTO users (role, customer_code, name, username, password_hash, must_change_password, is_active) VALUES ('customer', ?, 'Big Import', ?, 'x', 0, 1)",
+        ['BG' . $bsfx, 'big_' . strtolower($bsfx)]);
+    $bid = (int) db()->lastInsertId();
+    $bigClean = static function () use ($bid, $bpfx): void {
+        static $done = false;
+        if ($done) {
+            return;
+        }
+        $done = true;
+        q('DELETE FROM parcels WHERE customer_id = ? OR awb LIKE ?', [$bid, $bpfx . '%']);
+        q('DELETE FROM audit_log WHERE customer_id = ? OR entity_ref LIKE ?', [$bid, $bpfx . '%']);
+        q("DELETE FROM users WHERE id = ? AND role = 'customer'", [$bid]);
+        echo "  (सफाई: बड़ी फाइल का डेटा हटाया)\n";
+    };
+    register_shutdown_function($bigClean);
+    set_actor('admin', null, 'big-import-test');
+    $hdr = array_keys(IMPORT_TEMPLATE_COLUMNS);
+    $mk = static function (int $n, string $tag) use ($bpfx, $bsfx): array {
+        $rows = [];
+        $couriers = ['Delhivery', 'Blue Dart', 'DTDC', 'Ekart', 'Xpressbees', 'Shadowfax', 'Ecom Express'];
+        for ($i = 0; $i < $n; $i++) {
+            $cod = $i % 3 !== 0;
+            $rows[] = [date('Y-m-d', strtotime('-' . ($i % 60 + 5) . ' days')), 'O' . $i, $bpfx . $tag . str_pad((string) $i, 5, '0', STR_PAD_LEFT), 'BG' . $bsfx,
+                'नाम ' . $i, '98' . str_pad((string) ($i % 100000000), 8, '0', STR_PAD_LEFT), 'Jaipur', '302001', $couriers[$i % 7], $i % 5 ? 'B2C' : 'B2B',
+                $cod ? 'COD' : 'Prepaid', $cod ? 100 + $i : '', ['Booked', 'In-Transit', 'Delivered', 'RTO'][$i % 4], '', 0.5 + ($i % 10) / 10,
+                10 + $i % 30, 10, 10, '', 50 + $i % 40, 40, $cod ? 25 : 0, ''];
+        }
+        return $rows;
+    };
+    $formats = $HAS_ZIP ? ['xlsx', 'csv'] : ['csv'];
+    foreach ($formats as $fmt) {
+        $rows = $mk(5000, strtoupper($fmt[0]));
+        $path = tmpfile_path($fmt);
+        if ($fmt === 'xlsx') {
+            xlsx_write([['name' => 'Parcels', 'header' => $hdr, 'rows' => $rows]], $path);
+        } else {
+            $fh = fopen($path, 'wb');
+            fwrite($fh, "\xEF\xBB\xBF");
+            fputcsv($fh, $hdr, ',', '"', '');
+            foreach ($rows as $rr) {
+                fputcsv($fh, array_map('strval', $rr), ',', '"', '');
+            }
+            fclose($fh);
+        }
+        unset($rows);
+        $size = round(filesize($path) / 1024);
+        memory_reset_peak_usage_compat();
+        $t0 = microtime(true);
+        $rep = import_run($path, $fmt, "big.{$fmt}");
+        $t1 = round(microtime(true) - $t0, 1);
+        $mem = round(memory_get_peak_usage(true) / 1048576);
+        ok($rep['inserted'] === 5000 && $rep['failed'] === 0, "{$fmt}: 5000 नए पार्सल ({$size} KB फाइल, {$t1} सेकंड, peak memory {$mem} MB)",
+            json_encode(array_slice($rep['errors'], 0, 3), JSON_UNESCAPED_UNICODE));
+        $t0 = microtime(true);
+        $rep = import_run($path, $fmt, "big.{$fmt}");
+        $t2 = round(microtime(true) - $t0, 1);
+        ok($rep['unchanged'] === 5000 && $rep['inserted'] === 0, "{$fmt}: वही फाइल दोबारा = 5000 बिना बदलाव ({$t2} सेकंड)");
+    }
+    $over = tmpfile_path('csv');
+    $fh = fopen($over, 'wb');
+    fputcsv($fh, ['awb', 'status'], ',', '"', '');
+    for ($i = 0; $i <= 5000; $i++) {
+        fputcsv($fh, [$bpfx . 'X' . $i, 'Booked'], ',', '"', '');
+    }
+    fclose($fh);
+    $err = '';
+    try {
+        $rep = import_run($over, 'csv', 'over.csv');
+        $err = (string) $rep['fatal'];
+    } catch (SpreadsheetException $e) {
+        $err = $e->getMessage();
+    }
+    ok(strpos($err, '5000') !== false, '5001 रो वाली फाइल पर साफ सीमा वाला एरर: ' . $err);
+    ok((int) q_val('SELECT COUNT(*) FROM parcels WHERE customer_id = ?', [$bid]) === 5000 * count($formats), 'DB में ठीक उतने ही पार्सल (कोई डुप्लीकेट नहीं)');
+    $bigClean();
+}
+
+/** PHP 8.2 से पहले memory_reset_peak_usage नहीं है */
+function memory_reset_peak_usage_compat(): void
+{
+    if (function_exists('memory_reset_peak_usage')) {
+        memory_reset_peak_usage();
+    }
 }
 
 echo "\n==============================\nकुल: {$PASS} पास, {$FAIL} फेल\n";

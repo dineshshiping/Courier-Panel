@@ -449,7 +449,7 @@ function xlsx_write(array $sheets, string $outPath): void
     $tmpFiles = [];
     $sheetXmlNames = [];
     foreach (array_values($sheets) as $si => $sheet) {
-        $tmp = tempnam(sys_get_temp_dir(), 'xls');
+        $tmp = tempnam(app_temp_dir(), 'xls');
         $tmpFiles[] = $tmp;
         $fh = fopen($tmp, 'wb');
         $types = $sheet['types'] ?? [];
@@ -605,7 +605,12 @@ function download_headers(string $filename, string $contentType, ?int $length = 
 /** XLSX डाउनलोड भेजें */
 function xlsx_send(string $filename, array $sheets): void
 {
-    $tmp = tempnam(sys_get_temp_dir(), 'xlo');
+    if (!class_exists(ZipArchive::class)) {
+        // zip extension न हो तो 500 की जगह साफ मैसेज
+        flash('error', 'सर्वर पर PHP zip extension चालू नहीं है, इसलिए Excel (.xlsx) नहीं बन सकता। CSV डाउनलोड करें, या cPanel > Select PHP Version में "zip" चालू करें।');
+        redirect_back();
+    }
+    $tmp = tempnam(app_temp_dir(), 'xlo');
     try {
         xlsx_write($sheets, $tmp);
         download_headers($filename, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', (int) filesize($tmp));
