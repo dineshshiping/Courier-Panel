@@ -1,0 +1,212 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # ------------------------------------------------------------------
+  # PHP built-in server + अलग-अलग PHP / MySQL / MariaDB वर्जन
+  # ------------------------------------------------------------------
+  tests:
+    name: PHP ${{ matrix.php }} + ${{ matrix.db }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - php: '8.0'
+            db: mysql:5.7
+          - php: '8.3'
+            db: mariadb:10.3
+          - php: '8.3'
+            db: mysql:8.0
+            browser: true
+          - php: '8.4'
+            db: mariadb:11.4
+    services:
+      db:
+        image: ${{ matrix.db }}
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: courier_panel
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: courier_panel
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -proot || mariadb-admin ping -h 127.0.0.1 -proot || healthcheck.sh --connect"
+          --health-interval=5s --health-timeout=5s --health-retries=30
+    env:
+      DB_HOST: 127.0.0.1
+      DB_PORT: '3306'
+      DB_NAME: courier_panel
+      DB_USER: root
+      DB_PASS: root
+      BASE_URL: http://127.0.0.1:8000/courier-panel
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: pdo_mysql, zip, mbstring, curl, xml, simplexml, dom
+          ini-values: memory_limit=512M, error_reporting=E_ALL
+          coverage: none
+
+      - name: PHP syntax check (php -l)
+        run: |
+          out=$(find . -name '*.php' -not -path './.git/*' -exec php -l {} \; 2>&1 | grep -v '^No syntax errors' || true)
+          if [ -n "$out" ]; then echo "$out"; exit 1; fi
+          echo "सभी PHP फाइलें ठीक"
+
+      - name: Wait for database
+        run: |
+          for i in $(seq 1 60); do mysql -h127.0.0.1 -uroot -proot -e 'SELECT VERSION()' && break; sleep 2; done
+
+      - name: Load schema + demo data
+        run: |
+          M="mysql -h127.0.0.1 -uroot -proot --default-character-set=utf8mb4 courier_panel"
+          $M < database_shared_hosting.sql
+          $M < sample_data.sql
+          $M < sample_data.sql   # दोबारा चलाने पर डुप्लीकेट नहीं बनने चाहिए
+          $M -e "SELECT COUNT(*) AS parcels FROM parcels; SELECT COUNT(*) AS settlements FROM settlements; SELECT COUNT(*) AS users FROM users;"
+          test "$($M -N -e 'SELECT COUNT(*) FROM parcels')" = "200"
+          test "$($M -N -e 'SELECT COUNT(*) FROM users')" = "6"
+
+      - name: remove_sample_data.sql check (on a copy)
+        run: |
+          mysql -h127.0.0.1 -uroot -proot -e "CREATE DATABASE cp_copy CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+          M="mysql -h127.0.0.1 -uroot -proot --default-character-set=utf8mb4 cp_copy"
+          $M < database_shared_hosting.sql
+          $M < sample_data.sql
+          $M < remove_sample_data.sql
+          test "$($M -N -e 'SELECT COUNT(*) FROM parcels')" = "0"
+          test "$($M -N -e 'SELECT COUNT(*) FROM users')" = "1"
+          mysql -h127.0.0.1 -uroot -proot -e "DROP DATABASE cp_copy"
+
+      - name: Start PHP server (सब-फोल्डर /courier-panel में)
+        run: |
+          mkdir -p /tmp/www
+          ln -s "$GITHUB_WORKSPACE" /tmp/www/courier-panel
+          PHP_CLI_SERVER_WORKERS=8 nohup php -S 127.0.0.1:8000 -t /tmp/www > /tmp/php-server.log 2>&1 &
+          for i in $(seq 1 30); do curl -fs -o /dev/null "$BASE_URL/login.php" && break; sleep 1; done
+          curl -fsS -o /dev/null -w 'login.php -> %{http_code}\n' "$BASE_URL/login.php"
+
+      - name: Import / XLSX / CSV tests
+        run: php tests/import_test.php --allow-db-writes
+
+      - name: API tests
+        run: php tests/api_test.php "$BASE_URL" --allow-db-writes
+
+      - uses: actions/setup-node@v4
+        if: matrix.browser
+        with:
+          node-version: '22'
+
+      - name: Browser tests (Playwright, headless Chromium)
+        if: matrix.browser
+        run: |
+          npm install --no-save --no-audit --no-fund playwright@1
+          npx playwright install --with-deps chromium
+          node tests/browser_test.mjs "$BASE_URL" --admin=admin:Admin@123 --customer=demo_sharma:Demo@1234 --new-pass=CiAdmin@2026
+
+      - name: Server log (failure)
+        if: failure()
+        run: tail -n 200 /tmp/php-server.log || true
+
+      - name: Upload screenshots
+        if: always() && matrix.browser
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-screenshots
+          path: tests/output/
+          if-no-files-found: ignore
+
+  # ------------------------------------------------------------------
+  # Apache + mod_php: .htaccess नियम, <IfModule mod_php.c> वाली php_value, config.php
+  # ------------------------------------------------------------------
+  apache:
+    name: Apache + mod_php (.htaccess)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      db:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: courier_panel
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -proot"
+          --health-interval=5s --health-timeout=5s --health-retries=30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Apache + mod_php
+        run: |
+          sudo apt-get update -q
+          V=$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')
+          echo "PHP $V"
+          sudo apt-get install -y -q apache2 libapache2-mod-php$V php$V-mysql php$V-zip php$V-mbstring php$V-xml php$V-curl
+          sudo a2enmod rewrite headers expires
+          sudo tee /etc/apache2/conf-available/courier.conf > /dev/null <<'EOF'
+          <Directory /var/www/html>
+              AllowOverride All
+              Require all granted
+          </Directory>
+          EOF
+          sudo a2enconf courier
+          sudo rm -f /var/www/html/index.html
+          sudo mkdir -p /var/www/html/courier-panel
+          sudo cp -a . /var/www/html/courier-panel/
+          sudo rm -rf /var/www/html/courier-panel/.git
+          sudo tee /var/www/html/courier-panel/config/config.php > /dev/null <<'EOF'
+          <?php
+          $cfg = require __DIR__ . '/config.example.php';
+          $cfg['db'] = ['host' => '127.0.0.1', 'port' => 3306, 'name' => 'courier_panel', 'user' => 'root', 'pass' => 'root', 'socket' => ''];
+          return $cfg;
+          EOF
+          echo '<?php echo ini_get("upload_max_filesize"), "|", ini_get("post_max_size");' | sudo tee /var/www/html/courier-panel/ini_probe.php > /dev/null
+          sudo systemctl restart apache2
+
+      - name: Load schema + demo data
+        run: |
+          for i in $(seq 1 60); do mysql -h127.0.0.1 -uroot -proot -e 'SELECT 1' && break; sleep 2; done
+          M="mysql -h127.0.0.1 -uroot -proot --default-character-set=utf8mb4 courier_panel"
+          $M < database_shared_hosting.sql
+          $M < sample_data.sql
+
+      - name: .htaccess rules and mod_php settings
+        run: |
+          U=http://127.0.0.1/courier-panel
+          fail=0
+          check() { code=$(curl -s -o /dev/null -w '%{http_code}' "$U/$1"); if [ "$code" = "$2" ]; then echo "OK   $2 /$1"; else echo "FAIL /$1 => $code (expected $2)"; fail=1; fi; }
+          check "" 303
+          check login.php 200
+          check assets/css/style.css 200
+          check api/sync_parcel.php 405
+          for p in config/config.php config/config.example.php config/ includes/db.php includes/ tests/api_test.php tests/ \
+                   migrations/ migrations/001_users_password_columns.sql database.sql database_shared_hosting.sql sample_data.sql \
+                   README.md docs/original_prompt.md .htaccess .user.ini .gitignore tests/browser_test.mjs; do
+            check "$p" 403
+          done
+          code=$(curl -s -o /dev/null -w '%{http_code}' "$U/assets/"); if [ "$code" = "200" ]; then echo "FAIL directory listing"; fail=1; else echo "OK   $code /assets/ (listing बंद)"; fi
+          ini=$(curl -s "$U/ini_probe.php"); echo "upload_max_filesize|post_max_size = $ini"
+          [ "$ini" = "12M|14M" ] || { echo "FAIL mod_php php_value नहीं लगा"; fail=1; }
+          curl -s -D - -o /dev/null "$U/login.php" | grep -iE 'content-security-policy|x-frame-options|x-content-type-options|set-cookie'
+          sudo rm -f /var/www/html/courier-panel/ini_probe.php
+          exit $fail
+
+      - name: API tests (Apache)
+        run: php /var/www/html/courier-panel/tests/api_test.php http://127.0.0.1/courier-panel --allow-db-writes
+
+      - name: Apache error log (failure)
+        if: failure()
+        run: sudo tail -n 100 /var/log/apache2/error.log || true
