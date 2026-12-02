@@ -208,7 +208,9 @@ try {
   await page.fill('#status_date', future);
   await Promise.all([page.waitForNavigation(), page.click('button[name=after][value=view]')]);
   ok((await page.locator('.alert-error').innerText().catch(() => '')).includes('आने वाले दिन'), 'भविष्य की डिलीवरी तारीख पर एरर');
-  await page.fill('#status_date', '');
+  // WebKit में date input पर fill('') वैल्यू नहीं हटाता, इसलिए सीधे JS से खाली करें
+  await page.evaluate(() => { document.querySelector('#status_date').value = ''; });
+  ok(await page.inputValue('#status_date') === '', 'तारीख फील्ड खाली की');
   await Promise.all([page.waitForNavigation(), page.click('button[name=after][value=view]')]);
   const hist = await page.locator('table.audit-table').innerText();
   ok(hist.includes('Delivered') && (await page.locator('table.audit-table del.old').count()) > 0 && (await page.locator('table.audit-table ins.new').count()) > 0,
