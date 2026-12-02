@@ -375,6 +375,21 @@ try {
   ok(jsErrors.length === 0, 'किसी पेज पर कोई JS error या CSP violation नहीं', jsErrors.join('\n'));
 } catch (e) {
   ok(false, 'टेस्ट बीच में रुका: ' + e.message, e.stack);
+  // जांच के लिए: खुले पेज का URL, HTML validation में अटकी फील्ड, screenshot
+  for (const ctxx of browser.contexts()) {
+    for (const pg of ctxx.pages()) {
+      try {
+        const info = await pg.evaluate(() => ({
+          url: location.href,
+          invalid: [...document.querySelectorAll(':invalid')].filter(el => el.name).map(el => `${el.name}="${el.value}" -> ${el.validationMessage}`),
+          disabled: [...document.querySelectorAll('button[disabled]')].map(b => b.textContent.trim()),
+          alerts: [...document.querySelectorAll('.alert')].map(a => a.textContent.trim().slice(0, 200)),
+        }));
+        console.log('      पेज की हालत:', JSON.stringify(info, null, 1));
+        await pg.screenshot({ path: shot('failure'), fullPage: true });
+      } catch (x) { /* ignore */ }
+    }
+  }
 } finally {
   await browser.close();
 }
